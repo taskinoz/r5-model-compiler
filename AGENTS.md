@@ -81,6 +81,12 @@ Read README.md, VALIDATION.md and docs/mdl-v54-format.md before changing writers
   also names the retail rig (its animations), which RePak accepts unpackaged.
   The corpus round trip passed models that R5R still mishandled (missing linear bones,
   rig-side jiggle data), so check new runtime-facing structures in game.
+- IK rules and bone followers in game: tools/build_r5r_ik_follower_test.py, then
+  `ingame54.py --pose --collision`. Footstep rules trace for the ground, so its models
+  stand on a level or a sloping spot (`ground` in `pose_compare`). Always include a
+  control that must differ (`must_differ`): the first version passed in mid-air, where
+  the rules did nothing. Read the code that consumes a field before describing it: the
+  error evaluator takes every rule type but only reads the stream for one.
 - RUI panels: v54 replaced TF2's ccw bitfield by face order (ccw faces last) and the
   mask count; per-face masks derive from the bounds. Both rules came from r5apex.exe
   (R5R): scan .pdata functions with capstone for the mesh-header field offsets

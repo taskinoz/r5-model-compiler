@@ -165,6 +165,13 @@ struct QcIKRule {
     bool hasStoredTarget = false;  // storedtarget: preserve the target independently of the pose
     float errorScales[6] = {};
     std::vector<std::array<float, 6>> errors;
+    // "errorstream file" (r5): the rule's native error sections as retail stored them,
+    // used while the animation's SMD (by hash) and the rule's range are unchanged
+    std::string where;
+    int streamIndex = 0, streamFrames = 0, streamSectionFrames = 0;
+    uint64_t streamSourceHash = 0;
+    bool streamCurrent = false;
+    std::vector<std::vector<uint8_t>> errorStream;
 };
 
 struct QcWeightList {

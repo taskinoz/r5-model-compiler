@@ -96,7 +96,8 @@ def export_physics(m, out, target):
     if len(props)!=len(parsed['solids']): raise ValueError('PHY solid metadata count differs from solid count')
     names=[p.get('name','') for p in props]
     by_name={b['name'].lower():i for i,b in enumerate(m.bones)}
-    jointed=len(parsed['solids'])>1 or 'parent' in text or 'ragdollconstraint' in text
+    followers=m.bone_followers()
+    jointed=len(parsed['solids'])>1 or 'parent' in text or 'ragdollconstraint' in text or bool(followers)
     for si,s in enumerate(parsed['solids']):
         for hull in s['hulls']:
             problems=phy54.check_hull(hull,target=='s3')
@@ -177,6 +178,7 @@ def export_physics(m, out, target):
     lines.append('}')
     breaks=re.findall(r'\bbreak\s*\{([^}]*)\}',text)
     if breaks: lines+=['$collisiontext','{']+[x for b in breaks for x in ('break','{',b.strip(),'}')]+['}']
+    lines+=['$bonefollower '+qc_quote(m.bones[k]['name']) for k in followers]
     return lines
 
 
@@ -342,30 +344,51 @@ def write_native_stream(path, m, desc, smd):
 
 
 
-def release_rules(m, desc):
-    """Chains of an animation's IK rules when every rule is a whole-range release, the
-    only kind retail sequence assets store (studiomdl's automatic releases: index k,
-    slot = chain, bone 0, range 0-0-1-1, an empty error stream past the rule array).
-    v54 rules are 0x88 bytes: v53's fields with 0x1C bytes inserted at +0x3C."""
+def write_error_stream(path, smd, index, errors):
+    """IK54: FNV-1a 64 of the SMD, the rule's stored index, sample count, frames per
+    section, six scales, then each native section (u32 size, bytes)."""
+    import struct
+    data=b'IK54'+struct.pack('<Q3i6fI',fnv1a64(Path(smd).read_bytes()),index,len(errors['samples']),
+                             errors['section_frames'],*errors['scales'],len(errors['sections']))
+    for section in errors['sections']: data+=struct.pack('<I',len(section))+section
+    Path(path).write_bytes(data)
+
+
+def ik_rule_options(m, desc, smd):
+    """QC ikrule options for an animation's IK rules: whole-range releases (studiomdl's
+    automatic ones: index k, slot = chain, bone 0, range 0-0-1-1, no error stream; the only
+    kind in S3's own sequence assets) and touch rules (R5R's leviathan sequences), whose
+    error stream is kept in <smd>_ik<n>.ik54. Anything else is refused."""
     import struct
     count=m.get('i',desc+0x24)
-    if not count: return []
-    base=desc+m.get('i',desc+0x28); chains=[]
-    nchains=len(m.ik_chains())
+    if not count: return ''
+    base=desc+m.get('i',desc+0x28); options=''
+    chains=m.ik_chains(); frames=m.get('i',desc+16)
     for k in range(count):
         q=base+k*IK_RULE_SIZE
-        words=struct.unpack_from('<34I',m.data,q)
+        words=list(struct.unpack_from('<34I',m.data,q))
         index,kind,chain,bone,slot=struct.unpack_from('<5i',m.data,q)
-        start,peak,tail,end=struct.unpack_from('<4f',m.data,q+0x64)
-        expected=list(words); expected[0]=k; expected[1]=4; expected[2]=expected[4]=chain
-        expected[0x58//4]=(count-k)*IK_RULE_SIZE
+        if kind not in (1,4) or not 0<=chain<len(chains):
+            raise ValueError('IK rule type %d needs a richer native export'%kind)
+        expected=[0]*34; expected[1]=kind; expected[2]=expected[4]=chain
+        # start and peak 0, tail and end 1
         expected[0x6C//4]=expected[0x70//4]=0x3F800000
-        for i,w in enumerate(words):
-            if i not in (0,1,2,4,0x58//4,0x6C//4,0x70//4): expected[i]=0
-        if list(words)!=expected or not 0<=chain<nchains:
-            raise ValueError('IK rules other than whole-range releases need a richer native export')
-        chains.append(chain)
-    return chains
+        if kind==4:
+            expected[0]=k; expected[0x58//4]=(count-k)*IK_RULE_SIZE
+            options+=' ikrule '+qc_quote(chains[chain]['name'])+' release'
+        else:
+            if not 0<=bone<len(m.bones): raise ValueError('IK rule bone outside skeleton')
+            expected[0]=index&0xFFFFFFFF; expected[3]=bone
+            expected[0x3C//4:0x5C//4]=words[0x3C//4:0x5C//4]  # the error stream
+            errors=m.ik_errors(desc,k)
+            stream='%s_ik%d.ik54'%(smd.stem,k)
+            write_error_stream(smd.with_name(stream),smd,index,errors)
+            options+=' ikrule %s touch %s'%(qc_quote(chains[chain]['name']),qc_quote(m.bones[bone]['name']))
+            if frames>1: options+=' range 0 0 %d %d'%(frames-1,frames-1)
+            options+=' errorstream '+qc_quote(stream)
+        if words!=expected:
+            raise ValueError('IK rule fields outside the known release/touch forms need a richer native export')
+    return options
 
 
 def export_sequences(m, out, *, namespace="", asset_paths=()):
@@ -392,7 +415,6 @@ def export_sequences(m, out, *, namespace="", asset_paths=()):
             raise ValueError('sequence frame-movement flag without frame-movement clips')
         names=[]
         for ai,desc in enumerate(seq['animations']):
-            rules=release_rules(m,desc)
             flags=m.get('i',desc+12)
             # 0x20 (all-zeros) is derived; 0x40 is kept with animflags
             if flags & ~0x68077: raise ValueError('unsupported animation flags')
@@ -423,8 +445,7 @@ def export_sequences(m, out, *, namespace="", asset_paths=()):
             for move in m.movements(desc):
                 values=(move['v0'],move['v1'],move['angle'],*move['vector'],*move['position'])
                 options+=' movementrecord '+str(move['end_frame'])+' '+str(move['flags'])+' '+' '.join(format(x,'.9g') for x in values)
-            chains=m.ik_chains()
-            for chain in rules: options+=' ikrule '+qc_quote(chains[chain]['name'])+' release'
+            options+=ik_rule_options(m,desc,out/filename)
             lines+=['$animation '+qc_quote(name)+' '+qc_quote(filename)+options]
         # the sequence's rule count is its animations' largest (the compiler derives it)
         if m.get('i',p+0x90)!=max([m.get('i',d+0x24) for d in seq['animations']] or [0]):
@@ -513,7 +534,7 @@ def decompile(path, outdir, target, *, render_only=False, with_physics=False):
     # The BVH is rebuilt by the compiler from the render mesh ($staticprop trace) and the
     # PHY solids, so it is not listed here; roundtrip54 compares it.
     for label,offset in [
-                         ('followers',0x1E8),('include models',0x158),
+                         ('include models',0x158),
                          ('IK autoplay locks',0x148)]:
         # include-model count -1 is not an include model: it is the external-rig linkage
         # (the loader builds the virtual rig from asset references), 386 of 581 S3 models

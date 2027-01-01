@@ -9,6 +9,7 @@
 #include "core/buffer.h"
 #include "core/log.h"
 #include "core/strings.h"
+#include "qc/qc.h"
 #include "write/writers.h"
 
 namespace r2c {
@@ -308,9 +309,12 @@ void MdlWriter::WriteAnimDesc(size_t p, const CAnimation& a, bool inlineClip) {
 }
 
 // v54 mstudioikrule_t (0x88): v53's fields with 0x1C bytes inserted at +0x3C and the
-// trailing unused block dropped (stride and fields measured on S3 sequence assets, all
-// of whose rules are whole-range releases). The error index is rule-relative; a rule
-// without an error stream points past the rule array, as retail's do.
+// trailing unused block dropped. The inserted bytes are the error stream's six scales and
+// its frames per section. The error index is rule-relative and leads to one int32 per
+// section, each the rule-relative offset of that section's channels; a rule without an
+// error stream points past the rule array, as retail's do. Measured on S3 releases and
+// R5R's 32 touch sequences. The S3 client reads the stream of footstep rules only and
+// treats the other types' errors as zero (docs/mdl-v54-format.md).
 void MdlWriter::WriteIKRules(size_t p, const CAnimation& a) {
     b_.PatchI32(p + 0x24, static_cast<int32_t>(a.ikRules.size()));
     b_.PatchI32(p + 0x28, Rel(p));
@@ -318,8 +322,6 @@ void MdlWriter::WriteIKRules(size_t p, const CAnimation& a) {
     size_t after = b_.Tell();
     for (size_t j = 0; j < a.ikRules.size(); j++) {
         const CIKRule& r = a.ikRules[j];
-        if (!r.compressedError.empty())
-            Fatal("%s: Apex IK rules with error streams are not implemented (retail stores only releases)", a.name.c_str());
         size_t q = rules + j * kIKRuleSize;
         b_.PatchI32(q + 0x00, r.index);
         b_.PatchI32(q + 0x04, r.type);
@@ -336,7 +338,21 @@ void MdlWriter::WriteIKRules(size_t p, const CAnimation& a) {
         b_.PatchAt<float>(q + 0x30, r.q.y);
         b_.PatchAt<float>(q + 0x34, r.q.z);
         b_.PatchAt<float>(q + 0x38, r.q.w);
-        b_.PatchI32(q + 0x58, static_cast<int32_t>(after - q));
+        b_.PatchI32(q + 0x58, static_cast<int32_t>((r.errorSections.empty() ? after : b_.Tell()) - q));
+        // for a footstep rule the client divides by the frames per section and reads the
+        // stream unchecked; retail's touch rules carry one too
+        if (r.errorSections.empty() && r.type != IK_RELEASE && r.type != IK_UNLATCH)
+            Fatal("%s: internal: IK rule without its error stream", a.name.c_str());
+        if (!r.errorSections.empty()) {
+            for (int k = 0; k < 6; k++) b_.PatchAt<float>(q + 0x3C + 4 * k, r.errorScale[k]);
+            b_.PatchI32(q + 0x54, r.errorSectionFrames);
+            size_t table = b_.Reserve(4 * r.errorSections.size());
+            for (size_t k = 0; k < r.errorSections.size(); k++) {
+                b_.PatchI32(table + 4 * k, static_cast<int32_t>(b_.Tell() - q));
+                b_.Append(r.errorSections[k]);
+                b_.Align(4);
+            }
+        }
         b_.PatchI32(q + 0x5C, r.iStart);
         b_.PatchAt<float>(q + 0x64, r.start);
         b_.PatchAt<float>(q + 0x68, r.peak);
@@ -345,9 +361,10 @@ void MdlWriter::WriteIKRules(size_t p, const CAnimation& a) {
         b_.PatchAt<float>(q + 0x74, r.contact);
         b_.PatchAt<float>(q + 0x78, 0.f);  // drop
         b_.PatchAt<float>(q + 0x7C, 0.f);  // top
-        if (!r.attachment.empty()) Str(q + 0x80, q, r.attachment);
+        if (!r.attachment.empty() || r.type == IK_ATTACHMENT) Str(q + 0x80, q, r.attachment);
         b_.PatchAt<float>(q + 0x84, r.endHeight);
     }
+    b_.Align(4);
 }
 
 void MdlWriter::WriteSequences() {
@@ -872,8 +889,12 @@ std::vector<uint8_t> MdlWriter::Run() {
         Hdr(H_PHYOFFSET, -123456);
         Hdr(H_PHYSIZE, m_.physics.apexPhySize);
     }
-    // no bone followers: retail points their (empty) table at the end of the file
+    // bone followers end the file, on a 64-byte boundary (all 10 readable R5R models with
+    // them); without any, retail points the empty table at the end of the file
+    if (!m_.boneFollowers.empty()) b_.Align(64);
     Hdr(H_BONEFOLLOWEROFFSET, static_cast<int>(b_.Size()));
+    Hdr(H_BONEFOLLOWERCOUNT, static_cast<int>(m_.boneFollowers.size()));
+    for (int bone : m_.boneFollowers) b_.I32(bone);
     if (m_.rigAsset) {
         // all 138 retail S3 rigs: checksum 0, and the offsets of the tables a rig never
         // has (sequences, textures, skins, body parts, flex, UI panels, key values, IK

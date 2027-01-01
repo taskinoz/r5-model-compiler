@@ -172,9 +172,12 @@ struct CIKRule {
     float start = 0, peak = 0, tail = 0, end = 0, contact = 0, drop = 0, top = 0;
     std::string attachment;
     float endHeight = 0;
-    // compressed error stream (written relative to the rule)
-    std::vector<uint8_t> compressedError;
+    // error stream: six scales and the samples per section; each section is six uint16
+    // channel offsets and their scalar packets (touch, footstep and attachment rules)
     float errorScale[6] = {};
+    int errorSectionFrames = 0;
+    int storedIndex = -1;  // the rule index an import keeps (retail touch rules store 0)
+    std::vector<std::vector<uint8_t>> errorSections;
     int iStart = 0;
 };
 

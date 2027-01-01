@@ -1200,7 +1200,7 @@ void BuildCollisionModel(BuildContext& ctx) {
         }
         if (s.pieces.empty()) {
             Hull h;
-            if (!MakeHull(world, h)) Fatal("collision model %s is flat or degenerate", qc.file.c_str());
+            if (!MakeHull(world, h)) Fatal("collision model %s is flat or degenerate: Apex collision needs a volume, so give the mesh some thickness", qc.file.c_str());
             InsertSurfacePoints(h, world);
             s.pieces.push_back(h);
             pieceIndex = {polygons};

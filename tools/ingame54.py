@@ -153,6 +153,7 @@ def collision_probe(models,literal):
            '  vector b = origin + <dx, dy, -100>',
            '  TraceResults t = TraceLine( a, b, [player], TRACE_MASK_SHOT, TRACE_COLLISION_GROUP_NONE )',
            f'  print( format( "R5C_COL_TRACE %d %.3f %.3f %.4f %d %.4f %d %d %s{nl}", i, dx, dy, t.endPos.z - origin.z, t.hitEnt == prop ? 1 : 0, t.fraction, t.surfaceProp, t.contents, t.surfaceName == "" ? "-" : t.surfaceName ) )',
+           f'  print( format( "R5C_COL_HITCLASS %d %.3f %.3f %s{nl}", i, dx, dy, IsValid( t.hitEnt ) ? t.hitEnt.GetClassName() : "-" ) )',
            '  TraceResults s = TraceLine( a, b, [player], TRACE_MASK_SOLID, TRACE_COLLISION_GROUP_NONE )',  # no hitboxes
            f'  print( format( "R5C_COL_SOLIDTRACE %d %.3f %.3f %.4f %d %.4f %d %d %s{nl}", i, dx, dy, s.endPos.z - origin.z, s.hitEnt == prop ? 1 : 0, s.fraction, s.surfaceProp, s.contents, s.surfaceName == "" ? "-" : s.surfaceName ) )',
            '  TraceResults h = TraceLineHighDetail( a, b, player, TRACE_MASK_SHOT, TRACE_COLLISION_GROUP_NONE )',
@@ -254,6 +255,8 @@ def collision_probe(models,literal):
         lines+=[f'  origin = base + right * {(k-(len(solid)-1)/2)*160:.3f} + <0,0,240>',
                 f'  prop = R5C_Place( ${literal(model["path"])}, origin )',
                 f'  placed[{literal(model["path"])}] <- origin',
+                # `collision_sequence`: trace the prop while it plays this sequence
+                *([f'  prop.Anim_Play( {literal(model["collision_sequence"])} )'] if model.get('collision_sequence') else []),
                 '  wait 0.5']
         points=list(dict.fromkeys((dx,dy) for dx,dy,_ in model.get('collision_traces',[])+model.get('high_detail_traces',[])))
         lines+=[f'  R5C_TracePair( {i}, prop, origin, {dx:.3f}, {dy:.3f}, player )' for dx,dy in points]
@@ -290,6 +293,10 @@ def summarize_collision(log,models,tolerance=0.5):
         row=dict(model=int(i),dx=float(dx),dy=float(dy),height=float(height),hit_prop=hit=='1',fraction=float(fraction),
                  surface_prop=int(prop),contents=int(contents),surface_name=name)
         (traces if kind=='TRACE' else high_detail).append(row)
+    hit_class={(int(i),float(dx),float(dy)):name for i,dx,dy,name in re.findall(r'R5C_COL_HITCLASS (\d+) (\S+) (\S+) (\S+)',log)}
+    for t in traces:  # a bone follower is an entity of its own
+        t['hit_class']=hit_class.get((t['model'],t['dx'],t['dy']))
+        t['hit_prop']=t['hit_prop'] or t['hit_class']=='phys_bone_follower'
     for i,d,t,z,speed in re.findall(r'R5C_COL_DROP (\d+) (\d+) (\S+) (\S+) (\S+)',log):
         drops.setdefault(f'{i}.{d}',[]).append(dict(time=float(t),height=float(z),speed=float(speed)))
     drop_traces={f'{i}.{d}':dict(height=float(h),hit_prop=hit=='1') for i,d,h,hit in re.findall(r'R5C_COL_DROPTRACE (\d+) (\d+) (\S+) (\d)',log)}
@@ -535,12 +542,36 @@ def write_probe(runtime,models,controls=()):
              '  vector angles = <0, player.CameraAngles().y, 0>',
              '  vector center = player.CameraPosition() + AnglesToForward( angles ) * 200 - <0,0,12>',
              '  vector right = AnglesToRight( angles )',
+             # `ground`: footstep IK traces for the ground under the model, so these models
+             # stand one after another on the most level spot near the player ('level'), or on
+             # the one nearest to a 30-degree slope ('slope')
+             '  vector ground = player.GetOrigin()',
+             '  vector slope = player.GetOrigin()',
+             '  float steep = 1.0',
+             '  float best = -1.0',
+             '  array<vector> around = [ <0,0,0>, <24,0,0>, <-24,0,0>, <0,24,0>, <0,-24,0> ]',
+             '  for ( int gx = -8; gx <= 8; gx++ )','  {',
+             '    for ( int gy = -8; gy <= 8; gy++ )','    {',
+             '      vector c = player.GetOrigin() + <gx * 64.0, gy * 64.0, 0>',
+             '      vector first = c',
+             '      float level = 1.0',
+             '      foreach ( int k, vector o in around )','      {',
+             '        TraceResults n = TraceLine( c + o + <0,0,80>, c + o - <0,0,300>, [player], TRACE_MASK_SOLID, TRACE_COLLISION_GROUP_NONE )',
+             '        if ( k == 0 ) first = n.endPos',
+             '        level = min( level, n.fraction >= 1.0 || n.fraction <= 0.0 ? -1.0 : n.surfaceNormal.z - fabs( n.endPos.z - first.z ) )',
+             '      }',
+             '      if ( level > best ) { best = level; ground = first }',
+             '      TraceResults s = TraceLine( c + <0,0,80>, c - <0,0,300>, [player], TRACE_MASK_SOLID, TRACE_COLLISION_GROUP_NONE )',
+             '      if ( s.fraction > 0.0 && s.fraction < 1.0 && fabs( s.surfaceNormal.z - 0.866 ) < steep ) { steep = fabs( s.surfaceNormal.z - 0.866 ); slope = s.endPos }',
+             '    }','  }',
+             '  print( format( "R5C_POSEGROUND %.5f %.5f'+chr(92)+'n", best, steep ) )',
              '  entity prop']
     for k,(i,m) in enumerate(pose):
         spec=m['pose_compare']
         cycles=[float(c) for c in spec.get('cycles',[0,.25,.5,.75,1])]
         if not all(0<=c<=1 for c in cycles): raise ValueError('pose cycles must be between zero and one')
-        visual+=[f'  prop = CreateClientSidePropDynamic( center + right * {(k-(len(pose)-1)/2)*80:.3f}, <0,0,0>, ${literal(m["path"])} )',
+        where={'level':'ground','slope':'slope'}[spec['ground']] if spec.get('ground') else f'center + right * {(k-(len(pose)-1)/2)*80:.3f}'
+        visual+=[f'  prop = CreateClientSidePropDynamic( {where}, <0,0,0>, ${literal(m["path"])} )',
                  '  {',
                  '    array<float> cycles = [ '+', '.join(format(c,'.6f') for c in cycles)+' ]',
                  '    array<string> names = [ '+', '.join(literal(n) for n in spec['attachments'])+' ]']
@@ -659,6 +690,18 @@ def summarize_pose(log,models):
         out['pairs'][m['path']]=dict(reference=models[j]['path'],compared=compared,expected=compared==expected,
                                      max_origin_error=worst,max_angle_error=worst_angle,reference_motion=moved)
         if compared!=expected: out['failures'].append(f'{m["path"]}: {compared} of {expected} pose samples compared')
+        # pairs of this model's own attachments that must share a pose, instead of the reference's
+        if spec.get('coincide'):
+            for a_name,b_name in spec['coincide']:
+                near=[(math.dist(v[0],samples[(i,l,c,b_name)][0]),rotation_difference(v[1],samples[(i,l,c,b_name)][1]))
+                      for (k,l,c,n),v in samples.items() if k==i and n==a_name and (i,l,c,b_name) in samples]
+                if not near or max(d for d,_ in near)>tol or max(a for _,a in near)>atol:
+                    out['failures'].append(f'{m["path"]}: {a_name} and {b_name} do not coincide: {max(near) if near else "no samples"}')
+            continue
+        # a control model that must pose differently (an origin at least this many inches away)
+        if 'must_differ' in spec:
+            if worst<float(spec['must_differ']): out['failures'].append(f'{m["path"]}: attachment origin differs by only {worst:.4f}, expected {spec["must_differ"]}')
+            continue
         if worst>tol: out['failures'].append(f'{m["path"]}: attachment origin differs by {worst:.4f}')
         if worst_angle>atol: out['failures'].append(f'{m["path"]}: attachment angle differs by {worst_angle:.4f}')
         if moved<=tol: out['failures'].append(f'{m["path"]}: reference attachments did not move (comparison not sensitive)')

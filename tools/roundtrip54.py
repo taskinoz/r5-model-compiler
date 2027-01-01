@@ -48,6 +48,8 @@ def compare_extras(original,rebuilt,target):
         slots=[] if not n else [(m.bones[k]['name'] if k<len(m.bones) else None,m.data[o2+k]) for k in range(bc-o2)]
         return [(m.bones[j['bone']]['name'],j['raw']) for j in m.jiggle_bones()],slots
     if jiggles(a)!=jiggles(b): issues.append('jiggle bones differ')
+    followers=lambda m: [m.bones[k]['name'] for k in m.bone_followers()]
+    if followers(a)!=followers(b): issues.append('bone followers differ: %r vs %r'%(followers(a),followers(b)))
     def linear(m):
         # the linear bone table (0x194): present or not, and a copy of the bone records
         lb=m.get('i',0x194)

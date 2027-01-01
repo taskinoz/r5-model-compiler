@@ -5,8 +5,8 @@ assets. This is the experimental R5 sibling of
 [r1-model-compiler](https://github.com/taskinoz/r1-model-compiler) and
 [r2-model-compiler](https://github.com/taskinoz/r2-model-compiler).
 
-**This is an initial development compiler, not a validated replacement for
-Respawn's asset bakery.** Native render data and basic animation are implemented.
+**This is not a complete replacement for Respawn's asset bakery.** Native render
+data and animation are implemented for Seasons 0-3.
 Native PHY physics, BVH collision, RUI panels and jiggle bones are implemented. External rig/sequence
 output and an S3 RePak wrapper are available; limited R5R playback/render tests are
 documented in [VALIDATION.md](VALIDATION.md).
@@ -45,14 +45,16 @@ Implemented: static/skinned meshes (up to sixteen influences per vertex), LODs, 
 groups, attachments, hitboxes, skins, SMD and binary/keyvalues2 DMX input, basic
 sequences/blends/events, piecewise root-motion records, native frame movement, and native position/rotation/scale tracks. VG supports float32 positions
 or explicit packed positions; normals/tangents and weights use native packing.
-Basic IK chain descriptors can be compiled, exported and compared. R5R has loaded
-and played the authored chain-bearing model; solver equivalence is not established.
+IK chains, IK rules with their error streams and bone followers can be compiled,
+exported and compared, and have been checked in R5R (see "IK rules" and "Bone
+followers" below).
 
 `$collisionmodel` and `$collisionjoints` write the native `.phy` beside the model (see
 "Physics" below). `$uipanel` and `$jigglebone` write the native v54 RUI and jiggle-bone
 data (see "RUI panels and jiggle bones" below). The compiler rejects non-jiggle
-procedural bones (axis/quaternion interpolation, aim constraints), IK rules,
-animation layers, transition nodes, followers, QC include-model rig imports and more than sixteen influences. Some
+procedural bones (axis/quaternion interpolation, aim constraints), IK locks, layers that
+name a sequence by index (`addlayer`/`blendlayer`), QC include-model rig imports and more
+than sixteen influences. Some
 inherited QC commands remain unimplemented. No TF2 collision or animation structures
 are presented as native Apex output.
 
@@ -185,10 +187,40 @@ decompiler writes it only for retail's stale values (ten R-301 models).
 three explicit links, permitting intervening twist bones to be skipped. Omit
 `links` to use the end bone's parent and grandparent. `knee` stores the first link's
 direction; `angle_unknown` is the stored scalar, not an angle in degrees. Its
-early-Apex default is cos(30 degrees), verified over 326 native chains. Use
-`noautoik` on animations with chains: automatic release rules and explicit IK rules
-are still unsupported. IK locks, asset dependencies and runtime solving are not
-established by chain-field comparisons.
+early-Apex default is cos(30 degrees), verified over 326 native chains. Each chain an
+animation moves without a rule gets a whole-range release, as in studiomdl; `noautoik`
+turns that off. IK locks are not supported.
+
+### IK rules
+
+`ikrule <chain> <type> [options]` on an animation works as in studiomdl. The compiler
+measures the foot's error on every frame and stores it with the rule. What each type does
+in R5R, measured in game:
+
+- `footstep [range start peak tail end] [contact frame] [height h]`: the client traces
+  for the ground within `height` (default 18) inches above and below the foot's floor. On
+  level ground at the model's origin the pose is the animation's own. On a slope the foot
+  tilts with the ground and keeps its animated height along the slope's normal. With no
+  ground in reach (a model in the air) the rule does little or nothing.
+- `touch <bone>`: puts the end of the chain exactly on the bone, for as far as the limb
+  reaches. R5R reads the stored errors of `footstep` rules only, so unlike in Source the
+  animated offset from the bone is lost. Animate the target bone where the foot should be.
+- `release`: gives the chain back to the animation.
+- `attachment "<name>"` needs an entity with that attachment near the model. Without one
+  the foot stays where the rule began. Placement on a real target is not tested.
+- `unlatch` compiles, but is not tested in game.
+
+The decompiler exports release and touch rules, the only types found in retail files. A
+touch rule's stored errors go into an `.ik54` file beside the SMD
+(`errorstream "file.ik54"`) and are reused byte for byte until the SMD or the rule
+changes; then they are computed again, with a warning.
+
+### Bone followers
+
+`$bonefollower "<bone>"` gives a bone its own collision entity, so a large animated model
+(a door, a ship's ramp) is solid where its animation has moved that bone. Without it the
+model's moving parts have no collision of their own. Each follower bone needs its own
+solid from `$collisionjoints`; the compiler stops if it has none.
 
 ## RUI panels and jiggle bones
 
@@ -294,8 +326,8 @@ The rig lists the sequences in the engine's name order (its sequence search need
 and the model lists none, as retail packages them; the rig's node transitions are
 remapped to that order. Autolayers between a model's own imported sequences follow
 them to their packaged paths. A rig with IK chains requires the native external-rig
-sentinel written by `--external-assets`; recompile older outputs. Apex IK rules other
-than whole-range releases, and IK locks, remain unsupported.
+sentinel written by `--external-assets`; recompile older outputs. IK locks remain
+unsupported.
 
 The experimental Windows harness prepares a separate R5R directory and records
 spawns, every sequence lookup, playback/movement samples, optional `probe`
@@ -386,8 +418,9 @@ r5 commands carry what retail stores:
   (up to 0.0016 inches off on long root motion), so the compiler uses these bytes while
   the SMD, the skeleton and the frame count still match the import (hashes in the
   stream). Edit the SMD and the clip is re-encoded, with a warning.
-- `ikrule "<chain>" release`: every retail IK rule is a whole-range release (studiomdl's
-  automatic ones). Other rule types are refused for Apex.
+- `ikrule "<chain>" release`: every IK rule in the retail S3 files is a whole-range
+  release (studiomdl's automatic ones). R5Reloaded's leviathans also have `touch` rules,
+  imported with their error streams (see "IK rules"). Other types are not exported.
 - `autolayer "<asset path>" [pose "<param>"] [flags 0xN] [range s p t e]`: a layer that
   names a sequence asset; the compiler stores the path's asset GUID (or give `0xGUID`).
   The importer names layers by path when the target is among the imported sequences.
@@ -470,7 +503,7 @@ is a compiler extension for those sequence flags; scale/single-frame bits are de
 SMD when it has tracks. Model keyvalues
 and hitbox sets (unless generated) are exported in every mode, and an include-model
 count of -1 (the external-rig linkage most retail models use) is accepted.
-Default mode rejects known unsupported metadata, including sequence layers, IK rules/locks,
+Default mode rejects known unsupported metadata, including IK locks, other IK rule types,
 weight fixups and non-jiggle procedural bones. RUI panels and jiggle bones are
 exported. `--render-only`
 explicitly discards physics, rigs and sequence metadata; add `--with-physics` to
@@ -509,7 +542,7 @@ The ZIP includes the compiler, native tools, docs and seven authored examples. T
 package check compiles and round-trips all seven for all four targets, including
 supported animation metadata and full-frame blend comparisons. Tags vX.Y.Z
 require release-notes/vX.Y.Z.md and a matching pyproject.toml version; the release
-workflow publishes the ZIP and SHA256SUMS. No R5 release has been tagged.
+workflow publishes the ZIP and SHA256SUMS.
 
 Derived from the MIT R2 compiler. GPL/AGPL references were consulted for format facts,
 not copied into the compiler. See [format notes](docs/mdl-v54-format.md) and the

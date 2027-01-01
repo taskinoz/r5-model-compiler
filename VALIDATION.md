@@ -14,12 +14,12 @@ additive clips, blends and IK rules pose in R5R as retail's do ("Full S3 support
 below). Later seasons remain future targets.
 
 Windows x64 MSVC Release: build/r5studiomdl.exe
-SHA-256: `c986b519afa847a3d6dd6b84c770f72a41b9a4547129ae5f960aa138f2156238` (20 November 2026; v1.0.2 source). It differs from `99bffdab...`, the build of the v13 corpus, v6 import, transition and authored-delta runs, only in the `weightramp` QC name and one error message. v1.0.0's runs used `53760802...`.
+SHA-256: `d644302cf3174024f06e96102ecb19319509cfd643dd9a13c296ea7a175b1c42` (1 January 2027; v1.1.0 source). The v14 corpus and v7 import runs used this executable ("IK rules and bone followers" below). The dated sections describe the earlier builds they name; v1.0.2 was `c986b519...`.
 Independent reader (mdl54.py) SHA-256 prefix: `23e3d2ba` (v1.0.1: `cb9eca45`; only the weight-ramp docstring changed).
 
 ## Automated checks
 
-- All 92 native compiler/packaging/runtime-harness regressions pass on ordinary Python 3.10 and locked uv/Python 3.14.7.
+- All 95 native compiler/packaging/runtime-harness regressions pass on ordinary Python 3.10 and locked uv/Python 3.14.7.
 - Both CTest groups pass: convex-hull math and native compiler regressions. The
   inherited hull tests are not Apex physics emission evidence.
 - Complex-skinning tests exercise mixed 1/2/3/4/8/16-influence vertices across all
@@ -101,7 +101,7 @@ Both native and legacy root-motion examples change origin during playback. Serve
 timing can lag a cycle by one tick; exact trajectory parity is not asserted. The
 mixed `lean` blend remains at its default static pose; its animated endpoint is
 not a live-runtime claim. Event dispatch and independent external-rig-only playback
-remain unverified: render models retain embedded clips. IK rules/locks are not emitted.
+remain unverified: render models retain embedded clips.
 
 All 581 installed S3 VG auxiliary counts match the studio mesh count. An isolated
 concrete control did not draw with the auxiliary buffer omitted; zero-filled
@@ -1009,13 +1009,54 @@ is not reached for a prop's sequence and layers, so the effect belongs to the me
 and banner blending, which the harness does not drive. The format and formula come
 from the code; the in-game effect in that context is not measured.
 
+## IK rules and bone followers (v1.1.0, 1 January 2027)
+
+R5Reloaded ships two features the retail S3 files do not use: touch IK rules with stored
+errors (leviathans) and bone followers (ten models). Both now compile, export and import.
+
+**Files**
+- All 32 leviathan sequences (16 R5R originals, 16 Flowstate copies) keep their rules and
+  error streams byte for byte through import and rebuild. Errors computed again from the
+  clip use the same sections as R5R's; angles are within 0.00055 rad, positions within
+  4.6 in (float rounding over a skeleton thousands of inches tall).
+- All ten R5R follower models keep the follower table, the 0x80000 bone flags and the
+  per-bone BVH entries. They were rebuilt with a placeholder mesh, because R5R's server
+  paks have no streaming files. PHY geometry is within tolerance on eight;
+  crypto_satellite_dish (about 0.0002 in) and the leviathan (about 0.0017 in) exceed it
+  through rounding at large coordinates. The BVH comparison cannot judge three:
+  hydraulic_arm and raisable_wall_floor have header words our reader rejects, and the
+  leviathan's stored boxes do not contain its geometry by our check.
+
+**In game** (R5R, `build_r5r_ik_follower_test.py`, `ingame54.py --pose --collision`): a
+200-frame leg clip with each rule, 21 samples per model, against the clip without rules.
+
+| Model | Result |
+| --- | --- |
+| footstep, whole clip, level ground | 0.0046 in, 0.008 deg from the clip |
+| footstep, part of the clip | 0.0029 in, 0.007 deg |
+| footstep, across the loop point | 0.033 in, 0.125 deg: after the loop the errors are one frame behind, as retail Titanfall 2 stores them (allowed: 0.05 in, 0.15 deg) |
+| footstep on a 30-degree slope, heights + 6 in | moves 3.07 in: the client reads the stream |
+| touch | the foot is exactly on the target bone; its stored errors are ignored |
+| `$bonefollower` | a trace hits a `phys_bone_follower` on the bone at its animated height (70.03 in) |
+| same model without it | no hit |
+
+The first version of this test passed in mid-air, where footstep rules find no ground and
+do nothing; the shifted control exposed that.
+
+**Retail regression** (`test-output/full54-v14-release`, `test-output/importcheck-s3-v7`):
+same results as v1.0.2's build. Full mode: S0 359 pass / 1 error, S1 419 / 1, S2 427 / 1,
+S3 581 / 0. Render + PHY: 228 / 1, 271 / 1, 272 / 1, 354 / 0. The error is the same model
+each time, `tablet_mini`. All 4,248 retail S3 sequences with a rig or model import and
+rebuild identical; 100 rigs pass.
+
 ## Remaining limitations
 
 - Measuring client-side ragdoll motion in game (not reachable from R5R scripts),
   non-jiggle procedural bones (none in S0-S3), and importing rigs with procedural
-  bones, IK locks, weight fixups or followers. Apex IK rules other than whole-range
-  releases and local-index layers (addlayer/blendlayer) are refused: retail S3 has no
-  examples. Export rejects sequence keyvalues, procedural weight fixups and unknown
+  bones, IK locks or weight fixups. Local-index layers (addlayer/blendlayer) are
+  refused, and IK rules other than releases and touches are compiled but not exported:
+  retail has no examples. `attachment` rules with a real target and `unlatch` rules are
+  not tested in game. Export rejects sequence keyvalues, procedural weight fixups and unknown
   event types.
 - S3 RPak loading, rig playback and rendering have live evidence. Other profiles
   require a matching-season packager. Arbitrary external dependencies and general
@@ -1028,4 +1069,4 @@ from the code; the in-game effect in that context is not measured.
   arbitrary sequence metadata, procedural or collision equivalence. Compact retail
   animation decoding still needs broader external-rig validation.
 - Historical TF2 corpus reports/tests are reference material, not Apex evidence.
-  S3 v1 is released as v1.0.0, with the authored-delta fix in v1.0.1 and the weight-ramp and flag 0x40 findings in v1.0.2.
+  S3 v1 is released as v1.0.0, with the authored-delta fix in v1.0.1 and the weight-ramp and flag 0x40 findings in v1.0.2. v1.1.0 adds IK rules and bone followers.

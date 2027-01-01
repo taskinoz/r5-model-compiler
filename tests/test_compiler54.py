@@ -137,7 +137,6 @@ class Compiler54(unittest.TestCase):
         # Retail sequence assets store only studiomdl's automatic releases: 0x88-byte rules
         # (index k, type 4, slot = chain, range 0-0-1-1, error index past the rule array).
         from import_anim54 import import_animations
-        from decompile54 import release_rules
         bones=[dict(name='root',parent=-1),dict(name='hip',parent=0),dict(name='knee',parent=1),dict(name='foot',parent=2),
                dict(name='arm',parent=0),dict(name='hand',parent=4),dict(name='palm',parent=5)]
         frames=[[((0,0,i),(0,f*.01*i,0),(1,1,1)) for i in range(7)] for f in range(6)]
@@ -149,7 +148,7 @@ class Compiler54(unittest.TestCase):
         rig=Model(out.with_suffix('.rrig'),'s3')
         asset=SequenceAsset(out.with_suffix('.seq2.rseq'),rig)
         desc=asset.sequences[0]['animations'][0]
-        self.assertEqual(release_rules(asset,desc),[0,1])
+        self.assertEqual([(r['type'],r['chain'],r['errors']) for r in asset.ik_rules(desc)],[(4,0,None),(4,1,None)])
         self.assertEqual(asset.get('i',asset.sequences[0]['offset']+0x90),2)
         base=desc+asset.get('i',desc+0x28)
         for k in range(2):
@@ -164,9 +163,98 @@ class Compiler54(unittest.TestCase):
         again=SequenceAsset(rebuilt.with_suffix('.seq2.rseq'),Model(rebuilt.with_suffix('.rrig'),'s3'))
         d2=again.sequences[0]['animations'][0]
         self.assertEqual(asset.data[base:base+2*0x88],again.data[d2+again.get('i',d2+0x28):][:2*0x88])
-        # other rule types have no retail layout evidence: refused for Apex
-        self.run_compiler(qc.replace('$sequence wave "ikmove.smd"','$sequence wave "ikmove.smd" ikrule leg touch root'),
-                          target='s3',name='ikrel-touch',ok=False)
+
+    def test_ik_rules_with_error_streams(self):
+        # Touch, footstep and attachment rules carry a sectioned error stream (layout of
+        # R5R's 32 leviathan sequences; the S3 client reads it for all of these types).
+        from import_anim54 import import_animations
+        from decompile53 import angle_matrix, concat
+        def anim_matrices(bones,pose):
+            world=[]
+            for b,(pos,rot,_) in zip(bones,pose):
+                m=[list(r)[:3]+[pos[a]] for a,r in enumerate(angle_matrix(rot))]
+                world.append(m if b['parent']<0 else concat(world[b['parent']],m))
+            return world
+        bones=[dict(name='root',parent=-1),dict(name='hip',parent=0),dict(name='knee',parent=1),dict(name='foot',parent=2),
+               dict(name='target',parent=0)]
+        count=200
+        frames=[[((0,0,0),(0,0,0),(1,1,1)),((5,0,40),(0,.3*math.sin(f*.05),0),(1,1,1)),((0,0,-20),(0,.2*math.cos(f*.07),.1),(1,1,1)),
+                 ((0,0,-18),(0,0,.001*f),(1,1,1)),((f*.1,3,1),(0,0,.01*f),(1,1,1))] for f in range(count)]
+        write_smd(self.work/'ikmesh2.smd',bones,frames[:1],self.tris)
+        write_smd(self.work/'ikerr.smd',bones,frames)
+        head=('$modelname "test/ikerr.rmdl"\n$body body "ikmesh2.smd"\n$ikchain leg foot links hip knee foot\n'
+              '$bonemerge "target"\n$sequence idle "ikmesh2.smd"\n')
+        qc=head+'$sequence wave "ikerr.smd" noautoik ikrule leg touch target\n'
+        out,_=self.run_compiler(qc,target='s3',name='ikerr',extra=['--external-assets'])
+        rig=Model(out.with_suffix('.rrig'),'s3'); asset=SequenceAsset(out.with_suffix('.seq2.rseq'),rig)
+        desc=asset.sequences[0]['animations'][0]; rule,=asset.ik_rules(desc); stream=asset.ik_errors(desc,0)
+        names=[b['name'] for b in rig.bones]
+        self.assertEqual((rule['type'],rule['chain'],names[rule['bone']],rule['i_start'],rule['unknown_60']),(1,0,'target',0,0))
+        # retail's rule: (n + 32) // 64 sections, each but the last with one shared sample
+        self.assertEqual((stream['section_frames'],len(stream['sections']),len(stream['samples'])),(67,3,count))
+        self.assertEqual(struct.pack('<2f',stream['scales'][0],stream['scales'][3]).hex(),'0001803b6d114937')
+        poses=asset.animation(desc)
+        for f in (0,66,67,68,100,133,134,199):  # both sides of section boundaries
+            world=anim_matrices(rig.bones,poses[f])
+            t,e=world[names.index('target')],world[names.index('foot')]
+            d=[e[a][3]-t[a][3] for a in range(3)]
+            want=[sum(t[a][c]*d[a] for a in range(3)) for c in range(3)]
+            for c in range(3): self.assertAlmostEqual(stream['samples'][f][c],want[c],delta=.02)
+        # import keeps the stream and the rule byte for byte
+        sequences=[out.with_suffix(f'.seq{i}.rseq') for i in range(3)]
+        qci=import_animations(out.with_suffix('.rrig'),sequences,self.work/'ikerr-import','s3')
+        self.assertRegex(qci.read_text(),'ikrule "leg" touch "target" range 0 0 199 199 errorstream')
+        host='$modelname "test/ikerr.rmdl"\n$body body "ikmesh2.smd"\n$include "'+str(qci).replace(chr(92),'/')+'"\n'
+        def rebuild(name):
+            rebuilt,run=self.run_compiler(host,target='s3',name=name,extra=['--external-assets','-path',str(qci.parent)])
+            again=SequenceAsset(rebuilt.with_suffix('.seq2.rseq'),Model(rebuilt.with_suffix('.rrig'),'s3'))
+            return again,again.sequences[0]['animations'][0],run.stdout+run.stderr
+        again,d2,_=rebuild('ikerr-rebuilt')
+        self.assertEqual(again.ik_errors(d2,0),stream); self.assertEqual(again.ik_rules(d2),asset.ik_rules(desc))
+        # an edited clip computes its errors again instead of keeping the stale stream
+        clip,=[p for p in qci.parent.glob('*.smd') if p.with_name(p.stem+'_ik0.ik54').exists()]
+        clip.write_text(clip.read_text()+'\n')
+        again,d2,text=rebuild('ikerr-edited')
+        self.assertIn('computing its errors again',text)
+        self.assertEqual(len(again.ik_errors(d2,0)['samples']),count)
+        # the other types the client reads; a wrapped range stores two more samples
+        for name,options,kind,n in (('foot','ikrule leg footstep range 10 20 60 80 contact 30',3,71),
+                                    ('wrap','loop ikrule leg footstep range 180 190 20 40 contact 195',3,62),
+                                    ('att','ikrule leg attachment "grip" fakeorigin 1 2 3',5,count)):
+            out2,_=self.run_compiler(head+'$sequence wave "ikerr.smd" noautoik '+options+'\n',target='s3',name='ik'+name,extra=['--external-assets'])
+            other=SequenceAsset(out2.with_suffix('.seq2.rseq'),Model(out2.with_suffix('.rrig'),'s3'))
+            r,=other.ik_rules(other.sequences[0]['animations'][0])
+            self.assertEqual((r['type'],len(r['errors'])),(kind,n))
+            self.assertEqual(r['attachment'],'grip' if kind==5 else '')
+
+    def test_bone_followers_roundtrip_all_profiles(self):
+        # follower table on a 64-byte boundary at the end of the file; the bones and their
+        # ancestors carry flag 0x80000 and each follower names its own BVH entry
+        bones=[dict(name='root',parent=-1),dict(name='arm',parent=0),dict(name='lid',parent=0)]
+        pose=[((0,0,0),(0,0,0),(1,1,1)),((20,0,0),(0,0,0),(1,1,1)),((0,20,0),(0,0,0),(1,1,1))]
+        corners=lambda c: [tuple(c[a]+(4 if i>>a&1 else -4) for a in range(3)) for i in range(8)]
+        faces=((0,2,3),(0,3,1),(4,5,7),(4,7,6),(0,1,5),(0,5,4),(2,6,7),(2,7,3),(0,4,6),(0,6,2),(1,3,7),(1,7,5))
+        tris=[]
+        for bone,center in ((1,(20,0,0)),(2,(0,20,0))):
+            v=corners(center)
+            tris+=[('phys',[(v[i],(0,0,1),(0,0),[(bone,1.)]) for i in f]) for f in faces]
+        write_smd(self.work/'follow.smd',bones,[pose],tris)
+        qc=('$modelname "test/follow.rmdl"\n$body body "follow.smd"\n$sequence idle "follow.smd"\n'
+            '$collisionjoints "follow.smd" { }\n')
+        for target in ('s0','s3'):
+            out,_=self.run_compiler(qc+'$bonefollower "lid"\n$bonefollower "arm"\n',target=target,name='follow'+target)
+            m=Model(out,target); names=[b['name'] for b in m.bones]
+            self.assertEqual([names[k] for k in m.bone_followers()],['lid','arm'])
+            at=m.get('i',0x1EC); self.assertEqual((at%64,at+8),(0,len(m.data)))
+            self.assertTrue(all(b['flags']&0x80000 for b in m.bones))
+            entries={n:m.get('i',m.get('i',0xA4)+0xB8*k+0xB4) for k,n in enumerate(names)}
+            self.assertEqual(entries['root'],-1)
+            self.assertEqual(sorted((entries['arm'],entries['lid'])),[0,1])
+            again=decompile(out,self.work/('follow-src-'+target),target)
+            self.assertIn('$bonefollower "lid"\n$bonefollower "arm"',again.read_text())
+        # a follower without a solid would have nothing to move
+        _,run=self.run_compiler(qc+'$bonefollower "root"\n',target='s3',name='followbad',ok=False)
+        self.assertIn('no solid of its own',run.stdout+run.stderr)
 
     def test_transition_nodes_in_rig_and_sequence_assets(self):
         # v54 keeps node names (index 0x100 is 0: no transition table) and each sequence's
@@ -1639,6 +1727,18 @@ class Compiler54(unittest.TestCase):
         with self.assertRaises(ValueError): Model(out,'s0')
         data=bytearray(data); struct.pack_into('<i',data,4,53); out.write_bytes(data)
         with self.assertRaisesRegex(ValueError,'v54'): Model(out,'s0')
+
+
+    def test_flex_block_warns_and_flat_collision_is_refused(self):
+        block=' {\n  eyeball righteye "root" 0 0 0 "eye" 1 4 "iris" .6\n}\n'
+        qc=self.qc.replace('$body body "mesh.smd"\n','$model body "mesh.smd"'+block)
+        path=self.work/'flex.qc'; path.write_text(qc)
+        run=subprocess.run([str(self.compiler),'--target','s3','-o',str(self.work/'flex.rmdl'),str(path)],capture_output=True,text=True,timeout=40)
+        self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        self.assertIn('flexes and eyeballs are not supported',run.stdout+run.stderr)
+        # mesh.smd is a single triangle
+        _,run=self.run_compiler(self.qc+'$collisionmodel "mesh.smd" { $mass 1 }\n','s3',name='flat',ok=False)
+        self.assertIn('needs a volume',run.stdout+run.stderr)
 
 
 if __name__=='__main__': unittest.main()

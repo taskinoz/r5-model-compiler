@@ -1151,51 +1151,46 @@ struct WorkRule {
     std::vector<std::pair<Vec3, RadianEuler>> error;  // per frame from start
 };
 
-// Encodes a rule's per-frame errors as mstudiocompressedikerror_t: float scale[6],
-// short offset[6] (from the header), then one RLE stream per component.
-std::vector<uint8_t> CompressIKError(const std::vector<std::pair<Vec3, RadianEuler>>& error) {
-    Buffer b;
-    b.Reserve(36);
+// Encodes per-frame errors as early Apex stores them: six scales in the rule, then
+// sections of six uint16 channel offsets and scalar packets. Every section but the last
+// repeats the next one's first sample, because the client interpolates inside a section.
+// The scales and frames per section follow R5R's leviathan touch sequences (64 rules in 16
+// sequences). Those leave a zero channel's offset pointing past its section's data, where
+// the client decodes whatever follows, and it does not check for offset 0 either; so every
+// channel has packets here.
+void EncodeIKError54(const std::vector<std::array<float, 6>>& error, const float* storedScales, const char* name, CIKRule& out) {
+    const int n = static_cast<int>(error.size());
+    std::vector<std::array<int16_t, 6>> q(error.size());
     for (int k = 0; k < 6; k++) {
-        auto value = [&](size_t n) -> float {
-            if (k < 3) return error[n].first[k];
-            float v = error[n].second[k - 3];
-            while (v >= kPi) v -= 2 * kPi;
-            while (v < -kPi) v += 2 * kPi;
-            return v;
-        };
         float minv = k < 3 ? -128.f : -kPi / 8, maxv = k < 3 ? 128.f : kPi / 8;
-        for (size_t n = 0; n < error.size(); n++) {
-            minv = std::min(minv, value(n));
-            maxv = std::max(maxv, value(n));
+        for (auto& e : error) {
+            if (!std::isfinite(e[k])) Fatal("%s: non-finite IK error", name);
+            minv = std::min(minv, e[k]);
+            maxv = std::max(maxv, e[k]);
         }
-        float scale = -minv > maxv ? minv / -32768.f : maxv / 32767.f;
-        b.PatchAt<float>(k * 4, scale);
-        std::vector<int16_t> v(error.size());
-        for (size_t n = 0; n < error.size(); n++)
-            v[n] = static_cast<int16_t>(std::clamp(std::round(value(n) / scale), -32768.f, 32767.f));
-        if (b.Tell() > 32767) Fatal("IK error stream too large");
-        b.PatchAt<int16_t>(24 + k * 2, static_cast<int16_t>(b.Tell()));
-        for (int16_t s : EncodeRLE(v)) b.I16(s);
+        const float scale = storedScales ? storedScales[k] : -minv > maxv ? minv / -32768.f : maxv / 32767.f;
+        out.errorScale[k] = scale;
+        for (int f = 0; f < n; f++)
+            q[f][k] = static_cast<int16_t>(scale != 0 ? std::clamp(std::round(error[f][k] / scale), -32768.f, 32767.f) : 0.f);
     }
-    return b.Data();
-}
-
-// A stored error stream (decompiled models): retail's scales and values, re-encoded as is.
-std::vector<uint8_t> CompressStoredIKError(const float scales[6], const std::vector<std::array<float, 6>>& errors) {
-    Buffer b;
-    b.Reserve(36);
-    for (int k = 0; k < 6; k++) {
-        float scale = scales[k];
-        b.PatchAt<float>(k * 4, scale);
-        std::vector<int16_t> v(errors.size());
-        for (size_t n = 0; n < errors.size(); n++)
-            v[n] = static_cast<int16_t>(scale != 0 ? std::clamp(std::round(errors[n][k] / scale), -32768.f, 32767.f) : 0.f);
-        if (b.Tell() > 32767) Fatal("stored IK error stream too large");
-        b.PatchAt<int16_t>(24 + k * 2, static_cast<int16_t>(b.Tell()));
-        for (int16_t s : EncodeRLE(v)) b.I16(s);
+    // never 0, because the client divides by it
+    const int whole = RetailSectionFrames54(n, false), sf = whole ? whole : n;
+    out.errorSectionFrames = sf;
+    out.errorSections.clear();
+    for (int first = 0; first < n; first += sf) {
+        const int count = std::min(sf + 1, n - first);
+        Buffer b;
+        b.Reserve(12);
+        for (int k = 0; k < 6; k++) {
+            bool constant = true;
+            for (int f = 1; f < count; f++) constant &= q[first + f][k] == q[first][k];
+            b.PatchAt<uint16_t>(k * 2, static_cast<uint16_t>(b.Tell()));
+            b.U8(constant ? 2 : 0);  // packet mode: one value, or a value per sample
+            b.U8(static_cast<uint8_t>(count));
+            for (int f = 0; f < (constant ? 1 : count); f++) b.I16(q[first + f][k]);
+        }
+        out.errorSections.push_back(b.Data());
     }
-    return b.Data();
 }
 
 }  // namespace
@@ -1428,10 +1423,28 @@ void ProcessIKRules(BuildContext& ctx) {
                 o.tail = o.end = 1;
                 o.contact = 0;
             }
-            if (r.src && r.src->hasErrors)
-                o.compressedError = CompressStoredIKError(r.src->errorScales, r.src->errors);
-            else if (!r.error.empty())
-                o.compressedError = CompressIKError(r.error);
+            if (r.src && !r.src->errorStream.empty() && r.src->streamCurrent &&
+                r.src->streamFrames == static_cast<int>(r.error.size())) {
+                std::copy(std::begin(r.src->errorScales), std::end(r.src->errorScales), o.errorScale);
+                o.errorSectionFrames = r.src->streamSectionFrames;
+                o.errorSections = r.src->errorStream;
+                o.storedIndex = r.src->streamIndex;
+            } else if (!r.error.empty()) {
+                if (r.src && !r.src->errorStream.empty())
+                    Warn("%s: the animation or this ikrule changed since its import; computing its errors again", r.src->where.c_str());
+                std::vector<std::array<float, 6>> e;
+                for (auto& [pos, rot] : r.error) {
+                    std::array<float, 6> v{pos.x, pos.y, pos.z, rot[0], rot[1], rot[2]};
+                    for (int k = 3; k < 6; k++) {
+                        while (v[k] >= kPi) v[k] -= 2 * kPi;
+                        while (v[k] < -kPi) v[k] += 2 * kPi;
+                    }
+                    e.push_back(v);
+                }
+                const bool stored = r.src && r.src->hasErrors;
+                if (stored && r.src->errors.empty()) Fatal("%s: the ik error file has no samples", r.src->where.c_str());
+                EncodeIKError54(stored ? r.src->errors : e, stored ? r.src->errorScales : nullptr, a.name.c_str(), o);
+            }
             a.ikRules.push_back(std::move(o));
         }
     }
@@ -1446,7 +1459,8 @@ void ProcessIKRules(BuildContext& ctx) {
             auto& rules = ctx.anims[ai].ikRules;
             if (rules.size() != first.size())
                 Warn("sequence %s: mismatched number of IK rules in its blends", s.label.c_str());
-            for (size_t n = 0; n < rules.size(); n++) rules[n].index = static_cast<int>(n);
+            for (size_t n = 0; n < rules.size(); n++)
+                rules[n].index = rules[n].storedIndex >= 0 ? rules[n].storedIndex : static_cast<int>(n);
         }
     }
 }

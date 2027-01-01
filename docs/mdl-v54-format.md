@@ -403,6 +403,12 @@ byte. PHY polygon mass properties continue to use their measured first-vertex fa
   bones used by LOD 0 vertices that no vertex weights; no stored data predicts them.
 - Empty tables: local animations (0xBC) and nodes (0x100) store 0; flex descriptors
   (0x10C) point at the body parts; the bone-follower offset (0x1EC) is the file length.
+- Bone followers (0x1E8 count, 0x1EC offset; ten R5Reloaded models, none in the retail S3
+  files): int32 bone indices on a 64-byte boundary at the end of the file, in any order
+  (one model lists a bone twice). Each follower bone has a PHY solid of its own and a BVH
+  entry (+0xB4, in bone order). Followers and all their ancestors have bone flag 0x80000.
+  In R5R the server gives each one a `phys_bone_follower` entity that moves with the
+  animated bone; the same model without the table had no collision on that bone.
 - VG component offsets (0x1C0..0x1C8): VTX -1, VVD = the VTX size, VVC = VTX + VVD
   sizes when there is vertex colour, else 0. The sizes themselves (0x1D0..) follow the
   legacy VTX/VVD layout and differ from ours where vertex splitting differs (the
@@ -551,12 +557,36 @@ asset structure; live rig resolution and streaming still require a runtime test.
 - IK rules (animation descriptor 0x24 count, 0x28 index): 0x88 bytes. These are v53's
   mstudioikrule_t with 0x1C bytes inserted at +0x3C and the unused tail dropped:
   index, type, chain, bone, slot, height, radius, floor, pos, quaternion, then
-  +0x3C..0x57 (unknown, zero), error index +0x58 (rule-relative), iStart +0x5C, +0x60,
-  start/peak/tail/end +0x64..0x70, contact, drop, top, attachment +0x80 and
-  endHeight +0x84. Every one of 3,776 sampled rules is a whole-range release
-  (studiomdl's automatic releases): index k, slot = chain, bone 0, range 0-0-1-1,
-  and an error index pointing past the rule array. Sequence 0x90 holds the largest
-  rule count of its clips.
+  six float error scales +0x3C, int frames per error section +0x54, error index +0x58
+  (rule-relative), iStart +0x5C, uncompressed-error index +0x60, start/peak/tail/end
+  +0x64..0x70, contact, drop, top, attachment +0x80 and endHeight +0x84. Every one of
+  3,776 sampled retail S3 rules is a whole-range release (studiomdl's automatic
+  releases): index k, slot = chain, bone 0, range 0-0-1-1, zero scales and frames per
+  section, and an error index pointing past the rule array. Sequence 0x90 holds the
+  largest rule count of its clips.
+- IK error streams (R5Reloaded's 16 leviathan sequences: 64 touch rules, index 0, slot =
+  chain, range 0-0-1-1):
+  - +0x58 leads to one int32 per section, each the rule-relative offset of that section.
+  - A section is six uint16 channel offsets (position xyz, then angles xyz in radians)
+    and their scalar packets, the same packets as frame movement. It holds the section's
+    frames plus the next section's first; the last holds the rest. Sections are 4-aligned.
+  - Frames per section follow the clip rule, without the 96-frame exception:
+    (frames + 32) // 64 equal sections.
+  - Scales are 128/32767 for positions and (pi/8)/32767 for angles unless a value needs
+    more.
+  - A channel that is zero throughout has an offset past its section's packets, so a
+    reader that follows it decodes unrelated bytes. This compiler writes an explicit
+    constant packet instead, and the importer reads such channels as zero.
+  - Flowstate's converted copies use other section lengths and explicit packets. Their
+    `lev_idle_*` rules are damaged (type 0).
+- IK errors in the S3 client (r5apex.exe+0x1CCB30): only footstep rules (type 3) read an
+  error. With +0x60 set it takes 0x1C-byte position + quaternion entries; otherwise it
+  divides by the frames per section and reads the stream unchecked. All other types use
+  zero. In game (`build_r5r_ik_follower_test.py`): a touch rule puts the foot exactly on
+  its target whatever its stream holds. A footstep rule takes the position across the
+  ground from the animation and the height from the stream, and applies that height along
+  the ground's normal: 6 inches added on a 33.5-degree slope moved the foot by 6 x
+  (normal - up), and on level ground changed nothing.
 - Autolayers (0x94 count, 0x98 index): 32 bytes each: the target sequence asset's
   GUID, an int16 pose parameter, an int16 that is always 0, int32 flags, then
   start/peak/tail/end. Flags seen: 0, 0x8000 and 0xC000 (with a pose parameter).

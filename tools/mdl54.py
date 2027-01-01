@@ -215,9 +215,10 @@ class Model(Reader):
         return result
 
     def ik_rules(self, descriptor):
-        """An animation's IK rules (0x88 bytes each: v53's mstudioikrule_t with 0x1C bytes
-        inserted at +0x3C, whose meaning is unknown, and the trailing unused block dropped).
-        The rule-relative error index is reported as its distance past the rule array."""
+        """An animation's IK rules (0x88 bytes each: v53's mstudioikrule_t with the error
+        stream's six scales and frames per section inserted at +0x3C, and the trailing
+        unused block dropped). A rule without a stream reports its rule-relative error index
+        as the distance past the rule array; one with a stream has its decoded errors."""
         self.span(descriptor,0x34)
         count=self.get('i',descriptor+0x24); base=descriptor+self.get('i',descriptor+0x28)
         result=[]
@@ -227,13 +228,63 @@ class Model(Reader):
             error,start_frame,unknown_60=self.get('3i',p+0x58)
             timing=self.get('8f',p+0x64)
             attachment=self.get('i',p+0x80)
-            result.append(dict(index=index,type=kind,chain=chain,bone=bone,slot=slot,
+            errors=self.ik_errors(descriptor,k)
+            result.append(dict(errors=errors['samples'] if errors else None,
+                               index=index,type=kind,chain=chain,bone=bone,slot=slot,
                                height=values[0],radius=values[1],floor=values[2],pos=tuple(values[3:6]),q=tuple(values[6:10]),
                                unknown_3c=self.data[p+0x3C:p+0x58].hex(),
-                               error_past_rules=error-(count-k)*0x88 if error else None,i_start=start_frame,unknown_60=unknown_60,
+                               error_past_rules=error-(count-k)*0x88 if error and not errors else None,i_start=start_frame,unknown_60=unknown_60,
                                start=timing[0],peak=timing[1],tail=timing[2],end=timing[3],contact=timing[4],drop=timing[5],top=timing[6],
                                attachment=self.string(p+attachment) if attachment else '',end_height=timing[7]))
         return result
+
+    def ik_errors(self, descriptor, k):
+        """Rule k's error stream, or None. Touch rules store one, but the S3
+        client reads it for footstep rules (type 3) only. Scales are at +0x3C, frames per section at
+        +0x54; +0x58 leads to an int32 per section, the rule-relative offset of six uint16
+        channel offsets (pos xyz, then angles xyz). R5R's files leave a zero channel's offset
+        past its section's packets, where the client decodes unrelated bytes: those read as
+        zeros here, and the returned native sections hold an explicit zero packet. All sections but the last hold one more
+        sample than their frames. The stream starts at the rule's first frame (+0x5C) and
+        runs to its end, two frames longer when the range wraps (as in studiomdl)."""
+        count=self.get('i',descriptor+0x24); p=descriptor+self.get('i',descriptor+0x28)+k*0x88
+        if self.get('i',p+4) not in (1,2,3,5): return None
+        if self.get('i',p+0x60): raise ValueError('uncompressed IK errors are unsupported')
+        frames=self.get('i',descriptor+16); first=self.get('i',p+0x5C)
+        end=self.get('f',p+0x70)
+        if frames<1 or not math.isfinite(end) or not 0<=end<=4: raise ValueError('invalid IK rule range')
+        last=round(end*(frames-1)) if frames>1 else first
+        n=last-first+1+(2 if last>=frames else 0)
+        sf=self.get('i',p+0x54); scales=self.get('6f',p+0x3C)
+        if not 1<=n<=1000000 or not 1<=sf<=254 or not all(math.isfinite(s) for s in scales):
+            raise ValueError('invalid IK error stream')
+        table=p+self.get('i',p+0x58); samples=[]; sections=[]
+        starts=[p+self.get('i',table+4*s) for s in range((n-1)//sf+1)]
+        following=None  # the next rule's stream
+        if k+1<count and self.get('i',p+0x88+4) in (1,2,3,5): following=p+0x88+self.get('i',p+0x88+0x58)
+        for s,at in enumerate(starts):
+            stored=min(sf+1,n-s*sf); stop=at+12; channels=[]; offsets=self.get("6H",at); empty=[]
+            end=starts[s+1] if s+1<len(starts) else following
+            for c,offset in enumerate(offsets):
+                # an empty channel starts where the next one does; the last channel is empty
+                # without room for a packet before the next data, or, at the end of the
+                # last stream, when it starts where the (empty) channel before it does
+                if (offset==offsets[c+1] if c<5 else end-(at+offset)<4 if end is not None else offset==offsets[4]):
+                    channels.append([0.]*min(sf,stored)); empty.append(c); continue
+                if offset<12: raise ValueError('invalid IK error channel offset')
+                q=at+offset; covered=0
+                while covered<stored:
+                    mode,total,words=self._packet(q)
+                    covered+=total; q+=words*2
+                stop=max(stop,q)
+                channels.append([self._f32(self._track(at+offset,f)*scales[c]) for f in range(min(sf,stored))])
+            section=self.data[at:stop]
+            offsets=list(offsets)
+            for c in empty:  # an explicit zero packet (mode 2: a single value)
+                offsets[c]=len(section); section+=struct.pack('<2Bh',2,stored,0)
+            section=struct.pack('<6H',*offsets)+section[12:]
+            sections.append(section); samples.extend(zip(*channels))
+        return dict(scales=scales,section_frames=sf,samples=samples,sections=sections)
 
     def movements(self, descriptor):
         """Native piecewise root-motion records; separate from frame-movement streams."""
@@ -247,6 +298,13 @@ class Model(Reader):
                                vector=tuple(values[3:6]),position=tuple(values[6:9])))
             last=end
         return result
+
+    def bone_followers(self):
+        """Bones with a collision object that follows them (0x1E8 count, 0x1EC offset of
+        int32 bone indices, in any order and sometimes repeated)."""
+        out=self._many('%di'%max(0,self.get('i',0x1E8)),self.get('i',0x1EC),self.get('i',0x1E8))
+        if any(not 0<=k<len(self.bones) for k in out): raise ValueError('bone follower outside skeleton')
+        return out
 
     def ik_chains(self):
         chains=[]

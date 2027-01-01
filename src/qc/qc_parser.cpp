@@ -259,12 +259,12 @@ void Parser::CmdModel() {
     ParseStudio(sm);
     bp.models.push_back(sm);
     m_.bodyParts.push_back(bp);
-    // $model may carry a { } block of flex/eyeball commands; Titanfall 2 has no flexes.
+    // $model may carry a { } block of flex/eyeball commands; Respawn models have no flexes.
     if (tk_.Get(true)) {
         if (T() == "{" && !tk_.Cur().quoted) {
             tk_.Unget();
-            tk_.ReadBlock();
-            Verbose("ignoring $model flex/eyeball block for %s", bp.name.c_str());
+            if (!tk_.ReadBlock().empty())
+                Warn("$model %s: flexes and eyeballs are not supported by Apex Legends models; the { } block is ignored", bp.name.c_str());
         } else
             tk_.Unget();
     }
@@ -660,6 +660,45 @@ void Parser::ParseIKRule(QcIKRule& r) {
             for (size_t i = 6; i < v.size(); i += 6) r.errors.push_back({v[i], v[i + 1], v[i + 2], v[i + 3], v[i + 4], v[i + 5]});
             r.hasErrors = true;
         }
+        else if (Is("errorstream")) {
+            std::string name = S("native ik error stream file");
+            std::string path = ResolveSource(name, "ik54");
+            std::ifstream f(path, std::ios::binary);
+            if (!f) Fatal("%s: could not open native ik error stream \"%s\"", tk_.Where().c_str(), name.c_str());
+            std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            size_t at = 4;
+            auto take = [&](void* out, size_t n) {
+                if (at + n > d.size()) Fatal("truncated native ik error stream %s", path.c_str());
+                std::memcpy(out, d.data() + at, n);
+                at += n;
+            };
+            if (d.size() < 4 || std::memcmp(d.data(), "IK54", 4)) Fatal("invalid native ik error stream magic in %s", path.c_str());
+            uint32_t sections = 0;
+            take(&r.streamSourceHash, 8);
+            take(&r.streamIndex, 4);
+            take(&r.streamFrames, 4);
+            take(&r.streamSectionFrames, 4);
+            take(r.errorScales, 24);
+            take(&sections, 4);
+            if (r.streamFrames < 1 || r.streamSectionFrames < 1 || r.streamSectionFrames > 254 ||
+                sections != static_cast<uint32_t>((r.streamFrames - 1) / r.streamSectionFrames + 1))
+                Fatal("invalid native ik error stream %s", path.c_str());
+            r.errorStream.clear();
+            for (uint32_t k = 0; k < sections; ++k) {
+                uint32_t size = 0;
+                take(&size, 4);
+                if (size < 12 || size % 2 || size > d.size() - at) Fatal("invalid native ik error section in %s", path.c_str());
+                for (int c = 0; c < 6; c++) {  // the client reads every channel's packets unchecked
+                    uint16_t offset = 0;
+                    std::memcpy(&offset, d.data() + at + 2 * c, 2);
+                    if (offset < 12 || offset + 4u > size || !d[at + offset + 1])
+                        Fatal("invalid native ik error channel in %s", path.c_str());
+                }
+                r.errorStream.emplace_back(d.begin() + at, d.begin() + at + size);
+                at += size;
+            }
+            if (at != d.size()) Fatal("trailing bytes in native ik error stream %s", path.c_str());
+        }
         else if (Is("usesequence")) {
             r.useSequence = true;
             r.useSource = false;
@@ -745,6 +784,7 @@ bool Parser::ParseCmdlistToken(std::vector<QcAnimCmd>& cmds) {
         c.type = Is("ikrule") ? QcAnimCmd::IKRULE : QcAnimCmd::IKFIXUP;
         c.ikrule = std::make_shared<QcIKRule>();
         ParseIKRule(*c.ikrule);
+        c.ikrule->where = tk_.Where();
     } else if (Is("walkframe")) {
         c.type = QcAnimCmd::MOTION;
         c.i0 = I("frame");
@@ -950,6 +990,12 @@ bool Parser::ParseAnimationToken(QcAnimation& a) {
     } else if (Is("defaultpose")) {
         // rsx marks animations that only hold the default pose; nothing to do
     } else if (ParseCmdlistToken(a.cmds)) {
+        auto& cmd = a.cmds.back();
+        if (cmd.ikrule && !cmd.ikrule->errorStream.empty()) {
+            std::ifstream s(ResolveSource(a.file, nullptr), std::ios::binary);
+            std::vector<uint8_t> text((std::istreambuf_iterator<char>(s)), std::istreambuf_iterator<char>());
+            cmd.ikrule->streamCurrent = !text.empty() && Fnv1a64(text.data(), text.size()) == cmd.ikrule->streamSourceHash;
+        }
     } else if (LookupControl(T()) != -1) {
         a.motionType |= LookupControl(T());
     } else {
@@ -1925,7 +1971,7 @@ void Parser::CmdJiggleBone() {
             j.storedBone = I("bone byte");
             if (j.storedBone < 0 || j.storedBone > 255) Fatal("%s: bone_byte must be 0-255", tk_.Where().c_str());
         } else if (Is("is_boing")) {
-            Warn("%s: is_boing jigglebones are not supported in v53, ignored", tk_.Where().c_str());
+            Warn("%s: is_boing jigglebones are not supported by Apex Legends models, ignored", tk_.Where().c_str());
             readSection([&](const std::string&) { while (Avail()) tk_.Get(false); });
         } else
             Fatal("%s: unknown jigglebone section \"%s\"", tk_.Where().c_str(), T().c_str());
@@ -2246,11 +2292,11 @@ void Parser::Register() {
     h["$lockdefinebones"] = [&] {};
     h["$externaltextures"] = [&] {};
     h["$cliptotextures"] = [&] {};
-    h["$usedetailedweights"] = [&] { Warn("$usedetailedweights is an Apex Legends option; ignored"); };
+    h["$usedetailedweights"] = [&] { Warn("$usedetailedweights is not needed (up to 16 weights per vertex are always kept); ignored"); };
     h["$maxverts"] = [&] { tk_.SkipRestOfCommand(); };
     h["$controller"] = [&] {
         tk_.SkipRestOfCommand();
-        Warn("$controller is not supported by Titanfall 2 models; ignored");
+        Warn("$controller is not supported by Apex Legends models; ignored");
     };
     h["$root"] = [&] { S("bone"); };
     h["$cmdlist"] = [&] {
