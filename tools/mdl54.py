@@ -343,11 +343,12 @@ class Model(Reader):
 
     def interpolated_bones(self):
         """Procedural bones of types 1-4 (axis and quaternion interpolation, aim at a bone
-        or an attachment), in bone order: Valve's records at bone + the offset at +0x9C."""
+        or an attachment) and 6 (twist; its other bones have type 7), in bone order: Valve's
+        records at bone + the offset at +0x9C."""
         out=[]
         for k,b in enumerate(self.bones):
             kind=b['proctype']
-            if kind not in (1,2,3,4): continue
+            if kind not in (1,2,3,4,6): continue
             p=self.get('i',0xA4)+0xB8*k; r=p+self.get('i',p+0x9C)
             if kind==1:
                 control,axis=self.get('2i',r)
@@ -357,6 +358,14 @@ class Model(Reader):
                 control,count,at=self.get('3i',r)
                 d=dict(control=control,triggers=[dict(inv_tolerance=self.get('f',q),trigger=self.get('4f',q+4),pos=self.get('3f',q+20),quat=self.get('4f',q+32))
                                                  for q in self.array(count,r+at,48)])
+            elif kind==6:
+                control=self.get('i',r+16); child,count,at=self.get('3i',r+36)
+                d=dict(control=control,child=child,inverse=self.get('B',r),upvector=self.get('3f',r+4),base_inverse=self.get('4f',r+20),
+                       targets=[dict(bone=self.get('i',q),share=self.get('f',q+4),pos=self.get('3f',q+8),quat=self.get('4f',q+20))
+                                for q in self.array(count,r+at,36)])
+                if not 0<=child<len(self.bones): raise ValueError('twist child outside skeleton')
+                if any(not 0<=t['bone']<len(self.bones) or self.bones[t['bone']]['proctype']!=(6 if t['bone']==k else 7) for t in d['targets']):
+                    raise ValueError('twist record lists a bone of another type')
             else:
                 control,aim=self.get('2i',r)
                 d=dict(control=control,aim=aim,aimvector=self.get('3f',r+8),upvector=self.get('3f',r+20),basepos=self.get('3f',r+32))

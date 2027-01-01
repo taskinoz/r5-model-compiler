@@ -88,7 +88,7 @@ std::vector<uint8_t> Section(const BuildContext& ctx, const WAnim& a, int first,
         if (constant && (onRetailGrid ? halfError <= trackError : halfError <= positionStep / 2)) {
             for (uint16_t h : halves) b.U16(h);
         } else {
-            if (positionStep / 2 > .01f) Fatal("v54 animation position exceeds 0.01-inch quantization budget");
+            if (positionStep / 2 > .01f) Warn("%s: bone \"%s\" moves so far that its positions are only accurate to %.3f inches", a.name.c_str(), ctx.bones[j].name.c_str(), positionStep / 2);
             b.F32(positionStep);
             pos = b.Reserve(4);
         }

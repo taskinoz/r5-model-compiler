@@ -200,7 +200,7 @@ spec = {
     'pbox64_m500': dict(physics_drops=[[None, 0.0]]),
     'pbox64_rt': dict(physics_drops=[[None, 0.0]]),
     # rebuilt retail rocket: rests where the retail control rests (measured 6.72 in R5R)
-    'bangalore_rebuilt': dict(physics_drops=[[None, 6.72]]),
+    'bangalore_rebuilt': dict(physics_drops=[[None, 6.72]], drop_like='mdl/weapons_r5/misc_bangalore_rockets/bangalore_rockets_projectile.rmdl'),
     # jointed: must switch to a (client-side) ragdoll, as the retail bird does
     'bird_rebuilt': dict(ragdoll=True),
 }

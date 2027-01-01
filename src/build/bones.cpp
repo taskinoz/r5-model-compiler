@@ -256,6 +256,8 @@ void BuildContext::BuildBones() {
         for (auto& b : qc.axisInterpBones) procedural(b.bone);
         for (auto& b : qc.quatInterpBones) procedural(b.bone);
         for (auto& b : qc.aimAtBones) procedural(b.bone);
+        for (auto& b : qc.twistBones)
+            for (auto& t : b.targets) procedural(t.first);
         // bones that drive procedural bones must survive even without vertices
         auto keep = [&](const std::string& name) {
             for (size_t j = 0; j < s.bones.size(); j++)
@@ -263,6 +265,10 @@ void BuildContext::BuildBones() {
         };
         for (auto& b : qc.axisInterpBones) keep(b.control);
         for (auto& b : qc.quatInterpBones) keep(b.control);
+        for (auto& b : qc.twistBones) {
+            keep(b.parent);
+            keep(b.child);
+        }
         for (auto& b : qc.aimAtBones) {
             keep(b.parent);
             keep(b.aim);

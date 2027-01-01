@@ -43,12 +43,12 @@ def client_functions(models):
     return '\n'.join(out)
 
 
-def scripts(models, traces, controls=()):
+def scripts(models, traces, controls=(), weapon=None):
     """(server script, client script)"""
     literal = lambda value: json.dumps(value)
     callback = f'CodeCallback_{MOD.replace(".", "_")}_ModInit'
     server = [f'global function {callback}', '#if SERVER', f'void function {callback}()', '{']
-    server += [f'  PrecacheModel( $"{path}" )' for path in [m['path'] for m in models] + list(controls)]
+    server += [f'  PrecacheModel( $"{path}" )' for path in [m['path'] for m in models] + [m['drop_like'] for m in models if m.get('drop_like')] + list(controls)]
     server += ['  AddClientCommandCallback( "r5c_tell", R5C_Told )', '  AddCallback_EntitiesDidLoad( R5C_Start )', '  Warning( "R5C_INIT" )', '}',
                'void function R5C_Start() { thread R5C_Spawn() }',
                'void function R5C_Spawn()', '{',
@@ -67,7 +67,29 @@ def scripts(models, traces, controls=()):
         if label: server.append(f'  Warning( "R5C_SEQUENCE {k} " + prop.LookupSequence( {literal(label)} ) ); if ( prop.LookupSequence( {literal(label)} ) >= 0 ) prop.Anim_PlayOnly( {literal(label)} )')
     for k, path in enumerate(controls):  # stock models: what the engine does with its own data
         server.append(f'  prop = CreatePropDynamic( $"{path}", base + <-60, {k * 60 - 30}, -180>, <0, 0, 0>, SOLID_VPHYSICS ); prop.SetScriptName( "r5c_control" )')
-    server += ['  Warning( "R5C_SPAWNED" )', '}',
+    server += ['  Warning( "R5C_SPAWNED" )', '  thread R5C_Physics()', *(['  thread R5C_Weapon()'] if weapon else []), '}']
+    # physics props fall 160 units to the floor beside the player; ragdolls start there
+    server += ['void function R5C_Physics()', '{', '  entity player = GetPlayerArray()[0]', '  vector spot = player.GetOrigin() + <150, 0, 40>',
+               '  TraceResults g = TraceLine( spot, spot - <0, 0, 400>, [player], TRACE_MASK_SOLID, TRACE_COLLISION_GROUP_NONE )',
+               '  vector floor = g.endPos', '  entity prop', '  float started']
+    for k, m in enumerate(models):
+        # drop_like: a stock model whose own resting height is the expected one
+        for name, path in [(k, m['path'])] * len(m.get('physics_drops', [])) + [(f'{k}c', p) for p in [m.get('drop_like')] if p]:
+            server += [f'  prop = CreatePropPhysics( $"{path}", floor + <0, 0, 160>, <0, 0, 0> )', '  prop.SetScriptName( "r5c_drop" )', '  wait 5.0',
+                       f'  if ( IsValid( prop ) ) {{ Warning( format( "R5C_DROP {name} %.3f %.3f", prop.GetOrigin().z - floor.z, Length( prop.GetVelocity() ) ) ); prop.Destroy() }}',
+                       '  wait 0.3']
+        if m.get('ragdoll'):
+            server += [f'  prop = CreatePropDynamic( $"{m["path"]}", floor + <0, 0, 60>, <0, 0, 0>, SOLID_VPHYSICS )', '  wait 1.0', '  prop.BecomeRagdoll( <0, 0, 0>, false )',
+                       '  started = Time()', '  while ( IsValid( prop ) && Time() - started < 3.0 ) wait 0.1',
+                       f'  Warning( "R5C_RAGDOLL {k} " + ( IsValid( prop ) ? 0 : 1 ) )', '  wait 5.0']
+    server += ['  Warning( "R5C_PHYSICS_DONE" )', '}']
+    if weapon:
+        server += ['void function R5C_Weapon()', '{', '  wait 25.0', '  entity player = GetPlayerArray()[0]', '  TakeAllWeapons( player )',
+                   f'  entity weapon = player.GiveWeapon( "{weapon}", WEAPON_INVENTORY_SLOT_PRIMARY_0, [] )',
+                   '  player.SetActiveWeaponBySlot( eActiveInventorySlot.mainHand, WEAPON_INVENTORY_SLOT_PRIMARY_0 )',
+                   '  if ( IsValid( weapon ) ) weapon.SetWeaponPrimaryClipCount( maxint( 1, weapon.GetWeaponPrimaryClipCountMax() - 1 ) )',
+                   '  Warning( "R5C_WEAPON " + ( IsValid( weapon ) ? 1 : 0 ) )', '}']
+    server += [
                'void function R5C_Told( entity player, array<string> args )', '{',
                '  string line = ""', '  foreach ( string a in args ) line += ( line == "" ? "" : " " ) + a',
                '  foreach ( string part in split( line, "|" ) ) printt( "R5C_LINE " + strip( part ) )', '}', '#endif']
@@ -89,7 +111,27 @@ def scripts(models, traces, controls=()):
               'void function R5C_Run()', '{', '  wait 5.0', '  R5C_Tell( "R5C_CLIENT" )']
     if any(m.get('pose_compare') for m in models): client += ['  waitthread R5C_PoseSamples()']
     if any(m.get('jiggle_probe') for m in models): client += ['  waitthread R5C_JiggleSamples()']
-    client += ['  waitthread R5C_Traces()', '  R5C_Tell( "R5C_ALL_DONE" )', '}',
+    client += ['  waitthread R5C_Traces()', '  waitthread R5C_Movement()', *(['  waitthread R5C_View()'] if weapon else []), '  R5C_Tell( "R5C_ALL_DONE" )', '}',
+               'void function R5C_Movement()', '{', '  entity player = GetLocalClientPlayer()', '  vector start = player.GetOrigin() + <2600, 0, 900>', '  entity prop', '  Attachment place', '  float length']
+    for k, m in enumerate(models):
+        if not m.get('movement'): continue
+        label = ingame54.play_label(m, next(j for j, s in enumerate(m['sequences']) if s.endswith('/' + m['movement']['sequence'] + '.rseq')))
+        # a client-side prop is not carried along by its sequence; this function includes the movement
+        client += [f'  prop = CreateClientSidePropDynamic( start, <0, 0, 0>, $"{m["path"]}" )',
+                   f'  length = prop.GetSequenceDuration( {literal(label)} )',
+                   '  for ( int n = 0; n <= 12; n++ )', '  {',
+                   f'    place = prop.Anim_GetAttachmentAtTime( {literal(label)}, "at_root", length * n / 12.0 )',
+                   f'    R5C_Tell( format( "R5C_MOVE {k} %.5f %.4f %.4f", n / 12.0, Distance( place.position, start ), length ) )', '  }', '  prop.Destroy()']
+    client += ['}']
+    if weapon:
+        client += ['void function R5C_View()', '{', '  entity player = GetLocalClientPlayer()', '  wait 30.0',
+                   '  player.ClearMenuCameraEntity()', '  wait 2.0',  # a harness camera would hide the viewmodel
+                   '  for ( int n = 0; n < 4; n++ )', '  {', '    entity weapon = player.GetActiveWeapon( eActiveInventorySlot.mainHand )',
+                   '    entity view = IsValid( weapon ) ? weapon.GetWeaponViewmodel() : null',
+                   '    if ( IsValid( view ) ) R5C_Tell( "R5C_VIEW " + string( view.GetModelName() ) + " " + view.GetCurrentSequenceName() )',
+                   '    else R5C_Tell( "R5C_VIEW none none" )',
+                   '    player.ClientCommand( "screenshot r5c_weapon_" + n )', '    wait 1.5', '  }', '}']
+    client += [
                'void function R5C_Traces()', '{', '  entity player = GetLocalClientPlayer()', '  TraceResults r']
     client += ['  array<entity> props = GetEntArrayByScriptName( "r5c_solid" )', '  R5C_Tell( "R5C_SOLIDS " + props.len() )', '  foreach ( entity prop in props )', '  {',
                '    vector o = prop.GetOrigin()', '    string name = string( prop.GetModelName() ).tolower()']
@@ -140,7 +182,7 @@ def build(args):
             patch_materials(folder / source.name, known)
             files.append(folder / source.name)
             models.append(entry)
-    report = package(files, out, MOD, 'test', args.repak, title='R5C compiler test')
+    report = package(files, out, MOD, 'test', args.repak, title='R5C compiler test', installed_animrigs=args.installed_animrig)
     fresh = {m['path']: m for m in report['models']}
     for entry in models: entry.update({k: v for k, v in fresh[entry['path']].items()})
     # client traces against the authored boxes
@@ -149,13 +191,13 @@ def build(args):
         if not entry.get('collision_traces') or entry.get('collision_sequence'): continue
         model = Model(file, 's3')
         traces.append((entry['path'], list(box_traces(model))))
-    server, client = scripts(models, traces, args.control)
+    server, client = scripts(models, traces, args.control, args.weapon)
     root = out / MOD.replace('.', '-') / 'scripts/vscripts'
     (root / FOLDER).mkdir(parents=True)
     (root / FOLDER / 'sv_r5c_test.nut').write_text(server)
     (root / FOLDER / 'cl_r5c_test.nut').write_text(client)
     (root / 'scripts.rson').write_text(f'When: "SERVER"\nScripts:\n[\n\t{FOLDER}/sv_r5c_test.nut\n]\nWhen: "CLIENT"\nScripts:\n[\n\t{FOLDER}/cl_r5c_test.nut\n]\n')
-    (out / 'checks.json').write_text(json.dumps(dict(models=models, traces=traces), indent=1))
+    (out / 'checks.json').write_text(json.dumps(dict(models=models, traces=traces, weapon=args.weapon), indent=1))
     print(json.dumps(dict(mod=str(out / MOD.replace('.', '-')), models=[m['path'] for m in models], traces=len(traces))))
 
 
@@ -200,6 +242,26 @@ def judge(args):
             good = got is not None and (got[1] == 0 if expected is None else got[1] == 1 and abs(got[0] - expected) < 0.005)
             if not good: failures.append(f'{path}: client trace {n} gave {got}, expected {expected}')
     result['traces'] = len(hits)
+    drops = {k: (float(z), float(v)) for k, z, v in re.findall(r'R5C_DROP (\d+c?) (\S+) ([\d.]+)', text)}
+    ragdolls = {int(k): gone == '1' for k, gone in re.findall(r'R5C_RAGDOLL (\d+) (\d)', text)}
+    moves = {}
+    for k, cycle, distance in re.findall(r'R5C_MOVE (\d+) (\S+) ([\d.]+)', lines): moves.setdefault(int(k), []).append((float(cycle), float(distance)))
+    for k, m in enumerate(models):
+        for _, height in m.get('physics_drops', []):
+            if m.get('drop_like'): height = drops.get(f'{k}c', (math.inf, 0))[0]
+            got = drops.get(str(k))
+            if got is None: failures.append(f'{m["path"]}: no physics result')
+            elif not abs(got[0] - height) <= 2 or got[1] > 1: failures.append(f'{m["path"]}: rests at {got}, expected {height}')
+        if m.get('ragdoll') and not ragdolls.get(k): failures.append(f'{m["path"]}: did not become a ragdoll')
+        if m.get('movement'):
+            worst = max((abs(d - cycle * m['movement']['distance']) for cycle, d in moves.get(k, [])), default=None)
+            far = max((d for _, d in moves.get(k, [])), default=0)
+            result.setdefault('movement', {})[m['path']] = dict(samples=len(moves.get(k, [])), farthest=far, worst=worst)
+            if worst is None or worst > .5 or far < 20: failures.append(f'{m["path"]}: movement off by {worst}, farthest {far}')
+    result.update(drops={models[int(k.rstrip('c'))]['drop_like' if k.endswith('c') else 'path']: v for k, v in drops.items()}, ragdolls={models[k]['path']: v for k, v in ragdolls.items()})
+    if checks.get('weapon'):
+        result['viewmodel'] = re.findall(r'R5C_VIEW (\S+) (\S+)', lines)
+        if not any(path.lower() in {m['path'].lower() for m in models} for path, _ in result['viewmodel']): failures.append('the test viewmodel was not in use')
     result['control_traces'] = [dict(kind=a, fraction=float(b), hit=c == '1', model=d) for a, b, c, d in re.findall(r'R5C_CONTROL (\w+) (\S+) (\d) ([\w./]+)', lines)]
     if args.r5r_log: result['against_r5r'] = against(lines, Path(args.r5r_log).read_text(errors='replace'), models, json.loads(Path(args.r5r_checks).read_text())['models'], failures)
     result.update(passed=not failures, failures=failures)
@@ -238,6 +300,8 @@ def main():
     b.add_argument('--only', action='append', default=[], help='only models whose path contains this')
     b.add_argument('--skip', action='append', default=[], help='leave out models whose path contains this')
     b.add_argument('--known-material', action='append', default=[], help='GUID of another material that the client has')
+    b.add_argument('--weapon', help='script name of a weapon whose viewmodel is the test model (edit its script in the isolated copy)')
+    b.add_argument('--installed-animrig', action='append', default=[], help='as in pack54.py')
     b.add_argument('--control', action='append', default=[], help='stock model to spawn and trace beside the test models')
     j = sub.add_parser('judge')
     j.add_argument('logs', nargs='+')

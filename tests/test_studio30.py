@@ -9,7 +9,8 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parent)); sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 import test_compiler54 as base
 from mdl54 import Model, SequenceAsset, asset_guid
-from decompile54 import write_smd
+from decompile54 import write_smd, decompile
+from validate54 import validate
 import studio30
 import pack30
 import ingame30
@@ -139,6 +140,86 @@ class Studio30(unittest.TestCase):
         at=field+studio30.unpack_offset(struct.unpack_from('<H',data,field+10)[0])
         self.assertEqual(data[field+9],3)
         self.assertEqual(struct.unpack_from('<2H9f',data,at),(rule['control'],rule['aim'],*rule['aimvector'],*rule['upvector'],*rule['basepos']))
+
+    def twist(self,hand=(0,0,0),twists=(0,0,0),order=(0,1,2,3)):
+        bones=[dict(name=n,parent=p) for n,p in (('root',-1),('arm',0),('hand',1),('twist',1))]
+        pose=[((0,0,0),(0,0,0),(1,1,1)),((0,0,30),(.2,.3,.7),(1,1,1)),((24,0,0),hand,(1,1,1)),((8,0,0),twists,(1,1,1))]
+        tris=[('test/material',[(p,(0,0,1),(0,0),[(i,1.)]) for p in ((10*i,0,20),(10*i+2,0,20),(10*i,3,20))]) for i in range(4)]
+        write_smd(self.work/'twist.smd',bones,[pose],tris)
+        qc='$modelname "test/twist.rmdl"\n$body body "twist.smd"\n$sequence idle "twist.smd"\n$twistbone arm hand { twist .25 }\n'
+        out,_=self.run_compiler(qc,target='s3',name='twist',extra=ASSETS)
+        return out,Model(out,'s3')
+
+    def test_twist_bones(self):
+        out,model=self.twist()
+        rule,=model.interpolated_bones()
+        names=[b['name'] for b in model.bones]
+        self.assertEqual((rule['bone'],rule['type'],names[rule['control']],names[rule['child']]),(names.index('twist'),6,'arm','hand'))
+        self.assertEqual([(names[t['bone']],t['share']) for t in rule['targets']],[('twist',.25)])
+        self.assertAlmostEqual(rule['upvector'][0],0)   # across the line from arm to hand
+        group=studio30.read_vg(out.with_suffix('.vg').read_bytes(),packed=True)
+        data=studio30.model(model,'mdl/test/twist.rmdl',group,True)[0]
+        field=studio30.unpack_offset(struct.unpack_from('<H',data,120)[0])+16*rule['bone']
+        at=field+studio30.unpack_offset(struct.unpack_from('<H',data,field+10)[0])
+        self.assertEqual(data[field+9],6)
+        axis=struct.unpack_from('<3f',data,at+4)        # Season 30 keeps the line itself
+        for a,b in zip(axis,(1,0,0)): self.assertAlmostEqual(a,b,places=5)
+        count,inside=struct.unpack_from('<2i',data,at+40)
+        self.assertEqual((struct.unpack_from('<H',data,at+16)[0],struct.unpack_from('<H',data,at+36)[0],count),(rule['control'],rule['child'],1))
+        self.assertEqual(struct.unpack_from('<2Hf',data,at+inside),(rule['bone'],0,.25))
+
+    def test_turned_twist_bones_are_refused_for_season_30(self):
+        for kw in (dict(twists=(0,0,.5)),dict(hand=(.5,0,0))):
+            out,model=self.twist(**kw)
+            group=studio30.read_vg(out.with_suffix('.vg').read_bytes(),packed=True)
+            with self.assertRaises(studio30.Unsupported): studio30.model(model,'mdl/test/twist.rmdl',group,True)
+
+    def test_twist_bones_round_trip_and_errors(self):
+        out,_=self.twist(twists=(0,.2,.5))
+        source=decompile(out,self.work/'twist-src','s3')
+        again,_=self.run_compiler(source.read_text(),target='s3',name='twist2',extra=['-path',str(source.parent)])
+        self.assertEqual(validate(again,'s3',out,animation_metadata=True)['differences'],[])
+        for bad in ('arm hand { hand .5 }','arm root { twist .5 }','arm hand { }','arm hand { twist .5 twist .5 }','hand arm { twist 1 }'):
+            qc=(self.work/'twist.qc').read_text().replace('arm hand { twist .25 }',bad)
+            self.run_compiler(qc,target='s3',name='bad',ok=False)
+
+    def test_piecewise_movement_becomes_frame_movement(self):
+        frames=[[((f*1.5,0,0),(0,0,0),(1,1,1)),((0,0,2),(0,0,0),(1,1,1))] for f in range(71)]
+        write_smd(self.work/'move.smd',self.bones,frames)
+        for option in ('walkframe 40 LX LZR walkframe 70 LX LZR',):
+            out,_,rig,_,_=self.convert('$legacymovement\n'+self.qc+'$sequence walk { "move.smd" %s }\n'%option)
+            source=next(s for s in (SequenceAsset(out.with_suffix(f'.seq{k}.rseq'),rig) for k in range(3)) if s.name=='walk')
+            clip=source.sequences[0]['animations'][0]
+            pieces=source.movements(clip); self.assertEqual(len(pieces),2)
+            data,_,_=studio30.sequence(source,'animseq/test/model/walk.rseq')
+            new=studio30.read_sequence(data,0,len(rig.bones))
+            self.assertTrue(new['flags']&0x40000 and new['clips'][0]['flags']&0x40000)
+            scales,size,sections=new['clips'][0]['movement']
+            self.assertEqual((size,len(sections)),(30,3))
+            # the distances at the end of each piece, and halfway along the first
+            path=studio30._piecewise(pieces,71)
+            for f in (0,20,40,70): self.assertAlmostEqual(sum(v*v for v in path[f][:3])**.5,1.5*f,delta=.05)
+            stream=studio30._movement_from_pieces(pieces,71)
+            self.assertIn(stream[:200],data)
+            last=struct.unpack_from('<H',stream,24)[0]; off=struct.unpack_from('<4H',stream,last)
+            for c in range(3):
+                value=struct.unpack_from('<h',stream,last+off[c]+2+2*10)[0]*scales[c] if off[c] else 0
+                self.assertAlmostEqual(value,path[70][c],delta=.001)
+
+    def test_autoplay_locks_move_to_the_autoplay_sequences(self):
+        bones=[dict(name=n,parent=i-1) for i,n in enumerate(('root','hip','knee','foot'))]
+        pose=[((0,0,0),(0,0,0),(1,1,1)),((0,0,40),(0,-.4,0),(1,1,1)),((0,0,-20),(0,.8,0),(1,1,1)),((0,0,-20),(0,-.4,0),(1,1,1))]
+        write_smd(self.work/'leg.smd',bones,[pose]*2,[('test/material',[(p,(0,0,1),(0,0),[(3,1.)]) for p in ((0,0,0),(2,0,0),(0,3,0))])])
+        out,_=self.run_compiler('$modelname "test/leg.rmdl"\n$body body "leg.smd"\n$ikchain leg foot links hip knee foot\n$ikautoplaylock leg 1 .5\n'
+            '$sequence idle "leg.smd"\n$sequence layer { "leg.smd" autoplay keyvalues { a b } }\n',target='s3',name='leg',extra=ASSETS)
+        rig=Model(out.with_suffix('.rrig'),'s3')
+        found={}
+        for k in range(3):
+            asset=SequenceAsset(out.with_suffix(f'.seq{k}.rseq'),rig)
+            with patch('sys.stderr'): data,_,_=studio30.sequence(asset,asset.name)
+            found[asset.name]=studio30.read_sequence(data,0,len(rig.bones))['locks']
+        self.assertEqual(found,dict(ref=[],idle=[],layer=[(0,0,1.,.5)]))
+        studio30.rig(rig,'animrig/test/leg.rrig')
 
     def test_package(self):
         write_smd(self.work/'box.smd',self.bones,self.frames,self.box_tris((-1,2,0),(3,5,4)))

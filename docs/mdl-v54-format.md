@@ -122,7 +122,8 @@ The authored encoder emits mode 0 with 30-frame sections, a next-section sample
 for interpolation, and a duplicate final sample. It fits scales to authored ranges
 rather than inheriting TF2's 128-inch/180-degree floors. Root removal uses exactly
 the encoded quantization grid. Translation/yaw budgets are 0.001 inches/0.005
-degrees; no sample is silently clipped. Delta clips retain their deltas with zero
+degrees. Travel too long for that budget in signed 16-bit samples (over about 65 inches)
+uses the finest step that holds it. No sample is silently clipped. Delta clips retain their deltas with zero
 extracted motion. Fixed decoded text tracks and validated `FM54` sidecar imports
 are also supported. Sidecars retain the native bytes, including internal padding,
 through the last referenced packet; unreferenced trailing file bytes are excluded.
@@ -487,8 +488,25 @@ Measured on all 748 procedural bones in 114 S0-S3 models; every one is a jiggle 
 Read from the S3 client and confirmed in R5R; retail S0-S3 files have none. The bone needs
 flag 0x4; its type is at bone +0x98 and its record at bone + the offset at +0x9C. Types 1
 (axis interpolation), 2 (quaternion interpolation), 3 (aim at bone) and 4 (aim at
-attachment) use TF2's record layouts. Type 5 is a jiggle bone and 6 a twist bone. The header
+attachment) use TF2's record layouts. Type 5 is a jiggle bone. The header
 fields 0x198..0x1A0 list jiggle bones only.
+
+Type 6 is a twist bone: one record spreads the twist of a child bone over several bones.
+Only the last listed bone has type 6 and the record; the other listed bones have type 7,
+which the client skips. Record, 48 bytes (offsets relative to the record):
+
+| Offset | Type | Field |
+| --- | --- | --- |
+| 0x00 | uint8 | inverse |
+| 0x04 | Vector | up vector, across the parent-to-child line |
+| 0x10 | int32 | parent bone |
+| 0x14 | Quaternion | inverse of the child's base rotation |
+| 0x24 | int32 | child bone |
+| 0x28 | int32 | target count |
+| 0x2C | int32 | target offset |
+
+Target, 36 bytes: int32 bone, float share of the twist, Vector base position, Quaternion
+base rotation. The child and every target are direct children of the parent.
 
 ## IK locks and rule targets
 

@@ -853,6 +853,61 @@ void BuildContext::FinalizeBones() {
         markChain(parent, used);
         if (attach < 0) markChain(aim, used);
     }
+    // Twist bones. One bone (type 6) holds the record and the client then places every bone
+    // that the record lists; the others (type 7) only mark that. The last listed bone holds
+    // it, so that the child and every listed bone come before it.
+    for (auto& tw : qc.twistBones) {
+        int parent = needBone(tw.parent, "$twistbone"), child = needBone(tw.child, "$twistbone");
+        if (bones[child].parent != parent)
+            Fatal("$twistbone: \"%s\" is not a child of \"%s\"", tw.child.c_str(), tw.parent.c_str());
+        Vec3 along = Normalize(bones[child].pos);
+        if (Length(along) < .5f) Fatal("$twistbone: \"%s\" and \"%s\" are at the same place", tw.parent.c_str(), tw.child.c_str());
+        // any vector across the line serves as the reference for the twist
+        int small = 0;
+        for (int i = 1; i < 3; i++)
+            if (std::fabs(along[i]) < std::fabs(along[small])) small = i;
+        Vec3 up;
+        up[small] = 1;
+        up = Normalize(up - along * Dot(up, along));
+        std::vector<std::pair<int, float>> targets;
+        for (auto& t : tw.targets) {
+            int k = needBone(t.first, "$twistbone");
+            if (bones[k].parent != parent || k == child)
+                Fatal("$twistbone: \"%s\" must be another child of \"%s\"", t.first.c_str(), tw.parent.c_str());
+            if (out.bones[k].proctype) Fatal("$twistbone: \"%s\" is already a procedural bone", t.first.c_str());
+            out.bones[k].proctype = 7;  // STUDIO_PROC_TWIST_SLAVE
+            out.bones[k].flags |= BONE_ALWAYS_PROCEDURAL;
+            targets.push_back({k, t.second});
+        }
+        std::sort(targets.begin(), targets.end());
+        int owner = targets.back().first;
+        if (child > owner)
+            Fatal("$twistbone: \"%s\" must come before the twist bones in the skeleton (use $definebone)", tw.child.c_str());
+        for (int k = 0; k < owner; k++)
+            if (bones[k].parent >= 0 && out.bones[bones[k].parent].proctype == 7)
+                Fatal("$twistbone: \"%s\" follows a twist bone and must come after the last one in the skeleton", bones[k].name.c_str());
+        Buffer b;
+        b.I32(0);  // not inverse
+        b.V3(up);
+        b.I32(parent);
+        b.Q(QuaternionConjugate(MatrixQuaternion(bones[child].rawLocal)));
+        b.I32(child);
+        b.I32(static_cast<int>(targets.size()));
+        b.I32(48);  // the targets follow the struct
+        int used = 0;
+        for (auto& t : targets) {
+            b.I32(t.first);
+            b.F32(t.second);
+            b.V3(bones[t.first].pos);
+            b.Q(MatrixQuaternion(bones[t.first].rawLocal));
+            used |= out.bones[t.first].flags & BONE_USED_BY_ANYTHING;
+        }
+        out.bones[owner].proctype = 6;  // STUDIO_PROC_TWIST_MASTER
+        out.bones[owner].procData = b.Data();
+        // every listed bone is placed together with the owner
+        for (auto& t : targets) markChain(t.first, used);
+        markChain(child, used);
+    }
     // RUI panel meshes
     for (auto& qp : qc.uiPanels) {
         CUIPanel p;

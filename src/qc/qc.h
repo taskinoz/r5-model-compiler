@@ -367,6 +367,13 @@ struct QcAimAtBone {
     Vec3 aimVector, upVector, basePos;
 };
 
+// $twistbone (r5 extension): bones between parent and child that take a share of the
+// child's twist about the line from parent to child.
+struct QcTwistBone {
+    std::string parent, child;
+    std::vector<std::pair<std::string, float>> targets;
+};
+
 // $uipanel: a RUI panel mesh (Respawn), as stored in the model. Faces name three
 // consecutive corners of a parallelogram; bounds hold the corners' panel coordinates.
 struct QcUIPanel {
@@ -494,6 +501,7 @@ struct QcModelDef {
     std::vector<QcAxisInterpBone> axisInterpBones;
     std::vector<QcQuatInterpBone> quatInterpBones;
     std::vector<QcAimAtBone> aimAtBones;
+    std::vector<QcTwistBone> twistBones;
     std::vector<QcUIPanel> uiPanels;
     std::vector<std::string> limitRotation;
 

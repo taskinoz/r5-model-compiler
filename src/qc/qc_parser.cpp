@@ -2249,6 +2249,23 @@ void Parser::Register() {
     };
     h["$jigglebone"] = [&] { CmdJiggleBone(); };
     h["$proceduralbones"] = [&] { CmdProceduralBones(); };
+    // $twistbone "parent" "child" { "bone" <share of the twist> ... }
+    h["$twistbone"] = [&] {
+        QcTwistBone b;
+        b.parent = S("twist parent bone");
+        b.child = S("twist child bone");
+        if (!tk_.Get(true) || T() != "{") Fatal("%s: expected '{' after $twistbone", tk_.Where().c_str());
+        while (true) {
+            if (!tk_.Get(true)) Fatal("%s: $twistbone is missing its closing brace", tk_.Where().c_str());
+            if (!tk_.Cur().quoted && T() == "}") break;
+            std::string target = T();
+            float share = F("share of the twist");
+            if (!std::isfinite(share)) Fatal("%s: $twistbone share must be finite", tk_.Where().c_str());
+            b.targets.push_back({target, share});
+        }
+        if (b.targets.empty()) Fatal("%s: $twistbone needs at least one bone", tk_.Where().c_str());
+        m_.twistBones.push_back(b);
+    };
     h["$uipanel"] = [&] { CmdUIPanel(); };
     h["$attachment"] = [&] { CmdAttachment(); };
     h["$hboxset"] = [&] {

@@ -53,7 +53,7 @@ followers" below).
 `$collisionmodel` and `$collisionjoints` write the native `.phy` beside the model (see
 "Physics" below). `$uipanel` and `$jigglebone` write the native v54 RUI and jiggle-bone
 data (see "RUI panels and jiggle bones" below). `$proceduralbones` writes axis and quaternion
-interpolation and aim constraints, `iklock` / `$ikautoplaylock` write IK locks (see "IK
+interpolation and aim constraints, `$twistbone` writes twist bones, `iklock` / `$ikautoplaylock` write IK locks (see "IK
 locks" below), and `addlayer`/`blendlayer` work with `--external-assets`, where a layer
 refers to another sequence asset. The compiler rejects QC include-model rig imports and
 more than sixteen influences, which the format cannot hold. Some
@@ -166,7 +166,8 @@ movement cannot be combined with `$legacymovement` or `$staticprop`.
 line, then X/Y/Z in inches and yaw in degrees for every animation frame. Roots
 must already be in place. Authored streams use native raw scalar packets and
 30-frame sections, including a boundary sample. Quantization must stay within
-0.001 inches and 0.005 degrees; samples that cannot meet this budget fail.
+0.001 inches and 0.005 degrees, or half the finest step that 16-bit samples allow for a long
+movement (0.003 inches at 200 inches). `fmtrack` scales that are coarser than needed fail.
 
 `fmstream "clip.fm54"` imports a validated native stream exported by
 `decompile54.py`. The sidecar contains `FM54`, a little-endian uint32 frame count,
@@ -260,6 +261,19 @@ significant digits) rebuild to the same floats. A model with jiggle bones may ha
 most 255 bones. With `--external-assets` the jiggle bones stay in the model and the
 `.rrig` keeps none, as retail rigs do; R5R simulates them on the client (see
 VALIDATION.md, `ingame54.py --jiggle`).
+
+### Twist bones
+
+```text
+$twistbone "forearm" "hand" { "forearm_twist1" 0.33 "forearm_twist2" 0.67 }
+```
+
+The listed bones take a share of the twist of the child (`hand`) about the line from the
+parent (`forearm`) to it. A share of 1 follows the child fully. The listed bones and the
+child must all be direct children of the parent, and the child must come before the last
+listed bone in the skeleton (`$definebone` sets the order). For R5Flowstate the listed bones
+must also have the parent's orientation in the reference pose, and the child must not be
+twisted there, because the Season 30 client ignores those rotations.
 
 ## Materials and loading
 
@@ -381,9 +395,10 @@ stock model. Notes:
   R5Flowstate refuses the mod otherwise.
 - Models, rigs, sequences, LODs, skins, body groups, physics, collision, jiggle and other
   procedural bones, RUI panels, IK rules and sequence IK locks are converted.
-- Season 30 has no place for autoplay IK locks (`$ikautoplaylock`) or sequence keyvalues.
-  The tool stops with an error on a model that has them.
-- Piecewise movement is not converted. Use native frame movement (`rm`).
+- Season 30 has no piecewise movement or autoplay IK locks. Piecewise movement becomes frame
+  movement, and every autoplay sequence gets the locks of `$ikautoplaylock` as its own.
+- Season 30 has no sequence keyvalues either. Only the server's copy keeps them, and the tool
+  says so.
 
 The format is described in [docs/studio-s30-format.md](docs/studio-s30-format.md) and the
 in-game results in [VALIDATION.md](VALIDATION.md).

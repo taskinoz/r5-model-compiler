@@ -1333,6 +1333,19 @@ class Compiler54(unittest.TestCase):
             self.run_compiler(changed,name=f'conflict{i}',ok=False)
         self.run_compiler('$legacymovement\n'+self.qc.replace('$sequence idle "mesh.smd"','$sequence idle "mesh.smd" rm'),name='legacyrm',ok=False)
 
+    def test_long_movement_uses_the_finest_step(self):
+        # 16-bit samples: 6000 inches leave a step of 0.18 inches; the pose takes the rounding
+        frames=[[((f*100.,0,0),(0,0,0),(1,1,1)),self.frames[0][1]] for f in range(61)]
+        write_smd(self.work/'far.smd',self.bones,frames)
+        out,_=self.run_compiler(self.qc+'$sequence fly { "far.smd" rm }\n$sequence drift "far.smd"\n',target='s3',name='far')
+        model=Model(out,'s3'); clips={s['name']:s['animations'][0] for s in model.sequences}
+        move=model.frame_movement(clips['fly']); step=max(move['scales'][:3])
+        self.assertLess(step,6000/32767*1.001)
+        for f,(x,y,z,yaw) in enumerate(move['samples']): self.assertAlmostEqual(math.hypot(x,y),100*f,delta=step)
+        # without extraction the root bone travels; the compiler warns about the coarse step
+        run=subprocess.run([str(self.compiler),'--target','s3','-o',str(self.work/'w.rmdl'),str(self.work/'far.qc')],capture_output=True,text=True)
+        self.assertIn('only accurate to',run.stdout+run.stderr)
+
     def test_ik_chain_roundtrip_all_profiles(self):
         bones=[dict(name='hip',parent=-1),dict(name='twist',parent=0),dict(name='knee',parent=1),dict(name='foot',parent=2)]
         frame=[((0,0,i),(0,0,0),(1,1,1)) for i in range(4)]

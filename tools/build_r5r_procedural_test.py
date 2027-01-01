@@ -18,6 +18,11 @@ another. At both holds the result is exact: one axis, one trigger, or a known di
 - proc_bones: axis interpolation, quaternion interpolation, aim at a bone and at an
   attachment.
 - proc_none: the same model without them; it must differ.
+Movement: move_pieces and move_stream walk 120 units (`movement` is read by ingame30.py).
+Twist bones: a hand rolls 90 degrees at the end of a turned arm; two bones between take a
+quarter and three quarters of it.
+- twist_expected / twist_bones / twist_none: as above.
+- turned_expected / turned_bones / turned_none: the hand and the twist bones have orientations of their own. Season 3 only: the Season 30 client ignores those orientations.
 
 usage: python tools/build_r5r_procedural_test.py --repak <repak.exe>
        python tools/ingame54.py --game ... --runtime ... --pak test-output/r5r-procedural/pak/r5c_proc.rpak --pose
@@ -145,6 +150,44 @@ build('proc_expected', phead + PMOVE.replace('{}', 'pbaked'))
 build('proc_bones', phead + '$proceduralbones "axis.txt"\n$proceduralbones "helpers.vrd"\n' + PMOVE.replace('{}', 'pmove'))
 build('proc_none', phead + PMOVE.replace('{}', 'pmove'))
 
+# twist bones
+tnames = ['root', 'arm', 'hand', 'twista', 'twistb']
+tbones = [dict(name=n, parent=p) for n, p in zip(tnames, (-1, 0, 1, 1, 1))]
+SHARES = dict(twista=.25, twistb=.75)
+
+
+def rolled(base, angle):
+    """Euler angles of a rotation about the arm's X axis on top of a yaw and pitch of base."""
+    from decompile53 import angle_matrix, matrix_angles
+    a, b = angle_matrix((angle, 0, 0)), angle_matrix(base)
+    return matrix_angles([[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] + [0] for i in range(3)])
+
+
+def arm(u, baked, turned):
+    own = [(0, 0, .6), (.5, 0, 0), (0, -.4, .3)] if turned else [(0, 0, 0)] * 3
+    roll = [math.pi / 2 * u] + [math.pi / 2 * u * (v if baked else 0) for v in SHARES.values()]
+    return [((0, 0, 0), (0, 0, 0), one), ((0, 0, 30), (.2, .3, .7), one)] + [
+        ((x, 0, 0), rolled(o, a), one) for x, o, a in zip((24, 8, 16), own, roll)]
+
+
+for name, turned in (('twist', False), ('turned', True)):
+    rest = arm(0, False, turned)
+    write_smd(src / (name + '.smd'), tbones, [rest], box(0, (0, 0, 0), 4) + sum((box(k, (6 * k, 20, 30), 3) for k in range(1, 5)), []))
+    write_smd(src / (name + 'move.smd'), tbones, [arm(u, False, turned) for u in clip])
+    write_smd(src / (name + 'baked.smd'), tbones, [arm(u, True, turned) for u in clip])
+    thead = '$body body "%s.smd"\n' % name + ''.join('$attachment "at_%s" "%s" 0 8 0\n' % (n, n) for n in tnames[2:])
+    TMOVE = '$sequence "animseq/r5c_proc/%NAME%/pmove.rseq" "{}.smd"\n'
+    TWIST = '$twistbone arm hand { ' + ' '.join('%s %g' % v for v in SHARES.items()) + ' }\n'
+    build(name + '_expected', thead + TMOVE.replace('{}', name + 'baked'))
+    build(name + '_bones', thead + TWIST + TMOVE.replace('{}', name + 'move'))
+    build(name + '_none', thead + TMOVE.replace('{}', name + 'move'))
+
+# movement: the same walk as piecewise records and as a frame-movement stream
+WALK = 120
+write_smd(src / 'travel.smd', bones, [[((WALK * f / (FRAMES - 1), 0, 0), (0, 0, 0), one)] + leg(f)[1:] for f in range(FRAMES)])
+for name, top, option in (('move_pieces', '$legacymovement\n', 'walkframe 30 LX LY walkframe 60 LX LY'), ('move_stream', '', 'rm')):
+    build(name, top + head + '$attachment "at_root" "%s" 0 0 0\n' % bones[0]['name'] + '$sequence "animseq/r5c_proc/%NAME%/walk.rseq" { "travel.smd" ' + option + ' noautoik }\n')
+
 report = package([str(m) for m in models], out / 'pak', 'r5c_proc', args.repak, 's3')
 report['runtime_exclusions'] = []
 LOCK = dict(sequences=['move'], attachments=['ankle'], cycles=[0, .1, .25, .4, .6, .75, .9])
@@ -159,7 +202,15 @@ specs = dict(lock_base=dict(LOCK, group='lock', reference=True), lock_none=dict(
              rule_plain=dict(RULE, group='rule', reference=True), rule_unlatch=dict(RULE, group='rule', tolerance=.02),
              proc_expected=dict(PROC, group='proc', reference=True), proc_bones=dict(PROC, group='proc', tolerance=.05, angle_tolerance=.1),
              proc_none=dict(PROC, group='proc', must_differ=5))
+TWISTED = dict(PROC, attachments=['at_' + n for n in tnames[2:]])
+for name in ('twist', 'turned'):
+    specs[name + '_expected'] = dict(TWISTED, group=name, reference=True)
+    specs[name + '_bones'] = dict(TWISTED, group=name, tolerance=.05, angle_tolerance=.1)
+    specs[name + '_none'] = dict(TWISTED, group=name, must_differ=5)
 for m, path in zip(report['models'], models):
+    if path.stem.startswith('move_'):
+        m['movement'] = dict(sequence='walk', distance=WALK)
+        continue
     assert m['path'] == 'mdl/r5c_proc/%s.rmdl' % path.stem, m['path']
     m['pose_compare'] = specs[path.stem]
 (out / 'pak/r5c_proc.report.json').write_text(json.dumps(report, indent=2))

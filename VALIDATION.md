@@ -14,12 +14,12 @@ additive clips, blends and IK rules pose in R5R as retail's do ("Full S3 support
 below). Later seasons remain future targets.
 
 Windows x64 MSVC Release: build/r5studiomdl.exe
-SHA-256: `d644302cf3174024f06e96102ecb19319509cfd643dd9a13c296ea7a175b1c42` (1 January 2027; v1.1.0 source). The v14 corpus and v7 import runs used this executable ("IK rules and bone followers" below). The dated sections describe the earlier builds they name; v1.0.2 was `c986b519...`.
+SHA-256: `e92f9b723e9eb56ac447b704f72144a5799c18413e564a8fcf7dc16bce06092f` (2 January 2027; v1.2.0 source). The v16 corpus and v9 import runs used this executable ("Twist bones and long movement" below). The dated sections describe the earlier builds they name; v1.1.0 was `d644302c...`.
 Independent reader (mdl54.py) SHA-256 prefix: `23e3d2ba` (v1.0.1: `cb9eca45`; only the weight-ramp docstring changed).
 
 ## Automated checks
 
-- Unreleased build, 1 January 2027: all 109 regressions pass on Python 3.10.7.
+- v1.2.0: all 115 regressions pass on Python 3.10.7.
 - v1.1.0: all 95 native compiler/packaging/runtime-harness regressions pass on ordinary Python 3.10 and locked uv/Python 3.14.7.
 - Both CTest groups pass: convex-hull math and native compiler regressions. The
   inherited hull tests are not Apex physics emission evidence.
@@ -1050,7 +1050,7 @@ S3 581 / 0. Render + PHY: 228 / 1, 271 / 1, 272 / 1, 354 / 0. The error is the s
 each time, `tablet_mini`. All 4,248 retail S3 sequences with a rig or model import and
 rebuild identical; 100 rigs pass.
 
-## IK locks, procedural bones and named layers (unreleased, 1 January 2027)
+## IK locks, procedural bones and named layers (v1.2.0, 1 January 2027)
 
 No retail S0-S3 file has an IK lock, a non-jiggle procedural bone or sequence keyvalues, so
 there is no retail sample to compare with. The record layouts were read from the S3 client
@@ -1074,7 +1074,7 @@ client skips autoplay sequences on a paused prop.
 A sequence that blends several SMD files now names each clip; before, the clips shared one
 name, and `--external-assets` packed a single clip for all of them.
 
-The retail regression with this build (`build/r5studiomdl.exe` SHA-256 `4c2b29f7...`) matches
+The retail regression with that day's build (SHA-256 `4c2b29f7...`) matches
 v1.1.0. The error is always `tablet_mini`, as before.
 
 | Run | S0 | S1 | S2 | S3 |
@@ -1086,7 +1086,26 @@ The import check also matches v1.1.0: all 4,248 retail S3 sequences and all 100 
 identical to retail. It ran in two parts (117 skeletons, then the last two) because the first
 run reached a time limit.
 
-## R5Flowstate, Season 30 client (unreleased, 1 January 2027)
+## Twist bones and long movement (v1.2.0, 2 January 2027)
+
+No retail S0-S3 model has a twist bone, so the record was read from the client and measured in
+R5R with the same package. Each model is compared with one whose twist was animated by hand:
+
+| Model | Largest difference |
+|---|---|
+| `$twistbone`, bones along the arm | 0.0000 in, 0.0001 deg |
+| `$twistbone`, every bone with its own base rotation | 0.0028 in, 0.0067 deg |
+| the same models without `$twistbone` | 8.9 in, 67.5 deg (control) |
+
+Native movement over about 65 inches used to fail the 0.001 inch budget, which 16-bit samples
+cannot hold at that length. It now uses the finest step that holds it.
+
+**Retail regression** (`test-output/full54-v16-release`, `test-output/importcheck-s3-v9*`):
+same results as v1.1.0. Full mode: S0 359 pass / 1 error, S1 419 / 1, S2 427 / 1, S3 581 / 0.
+Render + PHY: 228 / 1, 271 / 1, 272 / 1, 354 / 0. The error is `tablet_mini` each time. All
+4,248 retail S3 sequences with a rig or model import and rebuild identical; 100 rigs pass.
+
+## R5Flowstate, Season 30 client (v1.2.0, 2 January 2027)
 
 `tools/pack30.py` was checked against the assets that R5Flowstate ships in both forms, then
 in the game.
@@ -1100,34 +1119,47 @@ Against shipped assets:
   another order. The others were rebuilt by Respawn between the seasons. The bird's
   vertices match on 10,980 of 10,989, with weights within 7/32767.
 
-In game, 44 of the 45 R5R test models were packed in one mod (the other uses an autoplay IK
-lock, which Season 30 has no place for). All spawned, and the client ran to the end:
+Every retail Season 3 asset was converted and read back: all 581 models, 138 rigs and 4,248
+sequences, with no refusals. The 5,237 clips of up to 60 frames decode to the same frames as
+their Season 3 originals. (Sequence 4,249 has no exported rig.)
+
+In game, 50 R5R test models were packed in one mod. All spawned, and the client ran to the end:
 
 | Check | Result |
 |---|---|
 | additive layer against the baked result | 0.0049 in |
-| sequence IK lock / `unlatch` rule | 0.00001 / 0.00003 in (without the lock: 7.07) |
+| sequence IK lock / autoplay lock / `unlatch` rule | 0.00003 / 0.00001 / 0.0000 in (without a lock: 7.07) |
 | footstep, attachment and wrapped IK rules against the R5R test's references | below 0.0001 in, 0.0001 deg |
-| IK controls that must move the foot (`touch`, shifted slope) | 17.2 in, 6.0 in |
-| axis, quaternion and aim bones | 0.0020 in, 0.0046 deg (without: 35.7 in) |
+| IK controls that must move the foot (`touch`, shifted slope) | 17.2 in, 6.9 in |
+| axis, quaternion and aim bones | 0.0019 in, 0.0046 deg (without: 35.7 in) |
+| twist bones | 0.0000 in, 0.0001 deg (without: 8.9 in, 67.5 deg) |
+| 120 inch walk, piecewise / as a stream | within 0.0024 / 0.0004 in at 13 times |
 | jiggle charm | swings 0.17 in and settles; without jiggle 0.00003 |
 | ordinary and high-detail traces on five boxes | 20 of 20 as expected, within 0.005 of the trace length |
+| six boxes dropped from 160 in | come to rest within 0.11 in of the floor |
+| rebuilt Bangalore rocket, dropped | rests at 14.67 in; the stock one at 14.64 |
+| rebuilt bird | becomes a ragdoll |
 | rebuilt Crypto drone | drawn and textured like the stock one beside it |
 
 A model with only a physics-hull entry is also hit by high-detail traces. The stock
 `loot_sphere` does the same.
 
-Not tested in game: weapon viewmodels, ragdolls, and the motion of physics
-props in the Season 30 client. Most test models borrowed a stock material in a
-dim spot, so their shading was not judged.
+The rebuilt Season 3 Flatline viewmodel was swapped into the weapon script of the test copy.
+It is drawn in the player's hands on the stock rig, in the same pose as the stock viewmodel,
+and its ammo screen shows the same count as the HUD (18). The first screenshots showed no gun,
+but neither did the stock one: a test camera was still active.
+
+Not measured: the motion of a client-side ragdoll after the switch. Twist bones with their own
+base rotation cannot be converted (the Season 30 client ignores those rotations); the tool
+refuses them. Most test models borrowed a stock material in a dim spot, so their shading was
+not judged.
 
 ## Remaining limitations
 
 - Measuring client-side ragdoll motion in game (not reachable from R5R scripts), and
   importing rigs with weight fixups (none in retail). `attachment` rules with a real target
   are not tested in game: the client finds one only on a character's weapon or viewmodel.
-  Procedural type 6 (twist) exists in the client but has no QC command here. Export rejects
-  weight fixups and unknown event types.
+  Export rejects weight fixups and unknown event types.
 - S3 RPak loading, rig playback and rendering have live evidence. Other profiles
   require a matching-season packager. Arbitrary external dependencies and general
   shader compatibility remain unverified.
@@ -1139,4 +1171,4 @@ dim spot, so their shading was not judged.
   arbitrary sequence metadata, procedural or collision equivalence. Compact retail
   animation decoding still needs broader external-rig validation.
 - Historical TF2 corpus reports/tests are reference material, not Apex evidence.
-  S3 v1 is released as v1.0.0, with the authored-delta fix in v1.0.1 and the weight-ramp and flag 0x40 findings in v1.0.2. v1.1.0 adds IK rules and bone followers.
+  S3 v1 is released as v1.0.0, with the authored-delta fix in v1.0.1 and the weight-ramp and flag 0x40 findings in v1.0.2. v1.1.0 adds IK rules and bone followers. v1.2.0 adds IK locks, procedural and twist bones, named layers and R5Flowstate output.

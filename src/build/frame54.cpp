@@ -34,6 +34,8 @@ std::vector<uint8_t> EncodeFrameMovement54(const std::vector<Vec4>& frames,const
     const size_t sectionFrames=requested>0 ? static_cast<size_t>(requested) : frames.size();
     if (sectionFrames+1>255) Fatal("native frame-movement section exceeds 254 frames; set sectionframes");
     const size_t sections=(frames.size()+sectionFrames-1)/sectionFrames;
+    // A long movement needs a coarse step. Half a step is then the best the 16-bit samples can do.
+    const Vec4 finest=NativeFrameScales54(frames);
     Buffer b;
     for (int c=0;c<4;++c) {
         float scale=(&scales.x)[c];
@@ -55,7 +57,8 @@ std::vector<uint8_t> EncodeFrameMovement54(const std::vector<Vec4>& frames,const
                 float q=step ? std::round(value/step) : 0;
                 if (!std::isfinite(value) || !std::isfinite(q) || q < -32768 || q > 32767)
                     Fatal("native frame-movement sample exceeds signed 16-bit range");
-                if (std::fabs(value-q*step)>(c<3 ? .001f : .005f))
+                bool tightest=step<=(&finest.x)[c]*1.0001f;
+                if (!tightest && std::fabs(value-q*step)>(c<3 ? .001f : .005f))
                     Fatal("native frame-movement quantization budget exceeded");
                 samples.push_back(static_cast<int16_t>(q)); zero &= q==0;
             }

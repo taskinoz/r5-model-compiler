@@ -52,7 +52,9 @@ place.
 | 226, 228 | u16, offset | bone followers (i32) |
 | 230, 232 | offset, 2 i8 | collision block; its physics-hull and trace-mesh entries |
 
-There is no place for autoplay IK locks. The converter refuses a rig that has them.
+There is no place for autoplay IK locks. The converter gives them to each autoplay sequence:
+a sequence's locks are captured before it is blended in and solved after it, which is the same
+thing for one layer.
 
 ## Bones, hitboxes and attachments
 
@@ -73,6 +75,14 @@ There is no place for autoplay IK locks. The converter refuses a rig that has th
 Jiggle, axis and quaternion records are as in S3. Aim records (types 3 and 4) are 40 bytes:
 u16 control bone, u16 aimed-at bone (or a signed byte with the attachment), then the aim
 vector, up vector and base position. S3 uses 32-bit indices here.
+
+Twist record (type 6), 48 bytes: u8 inverse (not read), f32 axis[3], u16 parent at 16, f32
+quaternion at 20 (not read), u16 child at 36, i32 target count, i32 offset. Target, 36 bytes:
+u16 bone, u16, f32 share, f32 position[3], f32 quaternion[4] (not read). The client takes the
+twist of the child's rotation relative to the parent about `axis`, which is the line to the
+child here and a vector across it in S3, and sets each target to the parent's orientation
+turned by its share. The other targets have type 7. No shipped model has twist bones; this is
+from the client's code (r5apex_dx12.exe+0x6043D0).
 
 ## Rig tables
 
@@ -110,7 +120,8 @@ vector, up vector and base position. S3 uses 32-bit indices here.
   flags at 12 as 32 bits.**
 - IK lock, 12 bytes: u16 chain, u16 flags, f32 position, f32 rotation.
 - Activity modifier, 4 bytes: name, u8 negate. Ramp, 24 bytes: f32, i16 bone, u16, four f32.
-- There is no place for sequence keyvalues. The converter refuses them.
+- There is no place for sequence keyvalues or piecewise movement. The converter turns the
+  latter into frame movement.
 
 ### Clips (48 bytes)
 
@@ -194,5 +205,5 @@ pak) and `paks/Win64_server/preload.rson` lists server paks (`Paks:`).
 
 ## Not covered
 
-Twist bones (type 6), the fourth vertex block, compressed or split vertex groups (not written), and
+The fourth vertex block, compressed or split vertex groups (not written), and
 frame data streamed from a starpak (not read).

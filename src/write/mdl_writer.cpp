@@ -212,8 +212,9 @@ void MdlWriter::WriteProceduralBones(size_t boneBase) {
 void MdlWriter::WriteInterpolatedBones(size_t boneBase) {
     for (size_t i = 0; i < m_.bones.size(); i++) {
         const CBone& bn = m_.bones[i];
-        if (bn.procData.empty() || !bn.proctype) continue;
         size_t p = boneBase + i * kBoneSize;
+        if (bn.proctype == 7) b_.PatchI32(p + 0x98, 7);  // placed by another bone's twist record
+        if (bn.procData.empty() || !bn.proctype) continue;
         b_.PatchI32(p + 0x98, bn.proctype);
         b_.PatchI32(p + 0x9C, Rel(p));
         b_.Append(bn.procData);

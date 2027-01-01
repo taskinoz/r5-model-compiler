@@ -390,12 +390,12 @@ def general_ik_rule(m, desc, k, smd):
 
 
 def export_interpolated_bones(m, out):
-    """Procedural bones of types 1-4 as studiomdl's $proceduralbones files: .vrd for
+    """Twist bones as $twistbone, and types 1-4 as studiomdl's $proceduralbones files: .vrd for
     quaternion interpolation and aim constraints, .txt for axis interpolation."""
     from decompile53 import quat_matrix
     g=lambda v: format(v,'.9g'); many=lambda vs: ' '.join(g(v) for v in vs)
     euler=lambda q: tuple(math.degrees(v) for v in matrix_angles(quat_matrix(q)))
-    vrd=[]; axis=[]
+    vrd=[]; axis=[]; twist=[]
     names=[b['name'] for b in m.bones]
     parent=lambda k: names[m.bones[k]['parent']] if m.bones[k]['parent']>=0 else ''
     for p in m.interpolated_bones():
@@ -407,6 +407,10 @@ def export_interpolated_bones(m, out):
             vrd+=['<helper> %s %s %s %s'%(names[k],parent(k),parent(c),names[c]),'<display> 1 1 1 0','<basepos> 0 0 0']
             vrd+=['<trigger> %s %s %s %s'%(g(math.degrees(1/t['inv_tolerance']) if t['inv_tolerance'] else 0),
                                            many(euler(t['trigger'])),many(euler(t['quat'])),many(t['pos'])) for t in p['triggers']]
+        elif p['type']==6:
+            if p['inverse']: raise ValueError('inverse twist bones are unsupported')
+            twist+=['$twistbone %s %s { %s }'%(qc_quote(names[c]),qc_quote(names[p['child']]),
+                                               ' '.join(qc_quote(names[t['bone']])+' '+g(t['share']) for t in p['targets']))]
         else:
             aim=m.attachments[p['aim']]['name'] if p['type']==4 else names[p['aim']]
             vrd+=['<aimconstraint> %s %s %s'%(names[k],names[c],aim),'<aimvector> '+many(p['aimvector']),
@@ -417,7 +421,7 @@ def export_interpolated_bones(m, out):
     if axis:
         (out/'axisinterp.txt').write_text('version 1\nproceduralbones\n'+'\n'.join(axis)+'\nend\n',encoding='utf-8')
         lines+=['$proceduralbones "axisinterp.txt"']
-    return lines
+    return lines+twist
 
 
 def ik_lock_lines(m, locks, command):
@@ -618,7 +622,7 @@ def decompile(path, outdir, target, *, render_only=False, with_physics=False):
         # (the loader builds the virtual rig from asset references), 386 of 581 S3 models
         if offset==0x158 and m.get('i',offset)==-1: continue
         if m.get('i',offset): unsupported.append(label)
-    if any(b['proctype'] not in (0,1,2,3,4,5) for b in m.bones): unsupported.append('unknown bone procedures')
+    if any(b['proctype'] not in range(8) for b in m.bones): unsupported.append('unknown bone procedures')
     if unsupported and not render_only:
         raise ValueError('unsupported for native export: '+', '.join(unsupported)+'; use --render-only for an explicit geometry export')
     skeleton=[(b['pos'],b['rot'],b['scale']) for b in m.bones]

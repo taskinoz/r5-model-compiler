@@ -95,7 +95,12 @@ Read README.md, VALIDATION.md and docs/mdl-v54-format.md before changing writers
   platform/logs/server/<id>/script_warning.log and only `Warning()` reaches that file, so
   the client reports through a client command; a refused mod is removed from
   mods/mods.vdf; client-side props have no collision, so traces use server props; spawn
-  stock models beside the test models (`--control`) before calling a result wrong. The
+  stock models beside the test models (`--control`) before calling a result wrong
+  (`drop_like` in a report does this for a drop height). Client-side props are not moved by
+  their sequence; `Anim_GetAttachmentAtTime` includes the movement. `--weapon` gives the player
+  a weapon whose script in the copy names the test viewmodel; look at the
+  `r5c_weapon_N.tga` screenshots too, because the script check also passes when nothing is
+  drawn (clear any menu camera first). The
   game ships many assets in both forms: compare a converted S3 asset with its S30 twin.
 - RUI panels: v54 replaced TF2's ccw bitfield by face order (ccw faces last) and the
   mask count; per-face masks derive from the bounds. Both rules came from r5apex.exe

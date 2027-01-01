@@ -43,7 +43,7 @@ def procedures_equal(model, reference):
         if [k for k,_ in p]!=[k for k,_ in q]: return False
         for (k,x),(_,y) in zip(p,q):
             error=max(abs(s-t) for s,t in zip(x,y))
-            if k in ('quat','trigger'): error=min(error,max(abs(s+t) for s,t in zip(x,y)))
+            if k in ('quat','trigger','base_inverse'): error=min(error,max(abs(s+t) for s,t in zip(x,y)))
             if error>1e-5*max(1,*(abs(s) for s in y)): return False
     return True
 

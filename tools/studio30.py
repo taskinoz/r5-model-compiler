@@ -8,6 +8,7 @@ R5Flowstate ships in both forms; docs/studio-s30-format.md lists them.
 """
 import json
 import struct
+import sys
 from pathlib import Path
 
 from mdl54 import Model, Reader, SequenceAsset, asset_guid
@@ -18,6 +19,7 @@ CLIP = 48
 NO_WEIGHTS, ALL_WEIGHTS = 1, 3      # bone weight lists the client has built in
 ONE_RELEASE, TWO_RELEASES = 3, 5    # IK rule arrays the client has built in
 HAS_CLIP, FRAME_MOVEMENT = 0x20000, 0x40000
+AUTOPLAY = 0x8
 SURFACES = json.loads((Path(__file__).with_name('surfaces30.json')).read_text())
 
 
@@ -104,10 +106,50 @@ def _clip_frames(model, clip):
     return section, out
 
 
+def _piecewise(pieces, frames):
+    """Position and yaw at each frame of piecewise movement, as the S3 client evaluates it."""
+    out = []
+    for frame in range(frames):
+        before, place, yaw = 0, (0., 0., 0.), 0.
+        for piece in pieces:
+            if piece['end_frame'] >= frame:
+                f = (frame - before) / (piece['end_frame'] - before) if piece['end_frame'] > before else 1.
+                travelled = piece['v0'] * f + .5 * (piece['v1'] - piece['v0']) * f * f
+                place = tuple(p + travelled * v for p, v in zip(place, piece['vector']))
+                yaw = yaw * (1 - f) + piece['angle'] * f
+                break
+            before, place, yaw = piece['end_frame'], piece['position'], piece['angle']
+        out.append((*place, yaw))
+    return out
+
+
+def _movement_from_pieces(pieces, frames):
+    """Frame movement (Season 30 has no piecewise form) in sections of 30 frames and the next one's first."""
+    samples = _piecewise(pieces, frames)
+    scales = [max(abs(s[c]) for s in samples) / 32767 * (1 + 2 ** -20) or 1 / 32768 for c in range(4)]
+    sections = (frames - 1) // 30 + 1
+    out = bytearray(struct.pack('<4fi', *scales, 30) + bytes(2 * sections))
+    out += bytes(-len(out) % 4)
+    for k in range(sections):
+        at = len(out)
+        struct.pack_into('<H', out, 20 + 2 * k, short(at, 'frame movement of'))
+        out += bytes(8)
+        part = [samples[min(f, frames - 1)] for f in range(30 * k, min(30 * k + 30, frames) + 1)]
+        for c, scale in enumerate(scales):
+            values = [round(s[c] / scale) for s in part]
+            if not any(values): continue
+            struct.pack_into('<H', out, at + 2 * c, len(out) - at)
+            out += struct.pack(f'<2B{len(values)}h', 0, len(values), *values)
+        out += bytes(-len(out) % 4)
+    return bytes(out)
+
+
 def _frame_movement(model, clip):
     """The movement stream with 16-bit section offsets."""
     move = model.frame_movement(clip)
-    if move is None: return None
+    if move is None:
+        pieces = model.movements(clip)
+        return _movement_from_pieces(pieces, model.get('i', clip + 16)) if pieces else None
     raw = move['payload']
     sections = (model.get('i', clip + 16) - 1) // move['section_frames'] + 1
     starts = struct.unpack_from(f'<{sections}i', raw, 20)
@@ -163,13 +205,15 @@ def _sequence(w, base, model, seq, name, clip_name):
     p = seq['offset']
     get = model.get
     label = name or model.string(p + get('i', p + 4))
-    if model.sequence_keyvalues(seq): raise Unsupported(f'{label}: Season 30 sequences have no keyvalues')
+    if model.sequence_keyvalues(seq): print(f'{label}: the client form has no sequence keyvalues; only the server keeps them', file=sys.stderr)
     meta = model.sequence_metadata(seq)
+    source = seq['animations'] or ([seq['reference_clip']] if seq['reference_clip'] is not None else [])
     width, height = meta['grid']
     short(width, 'blend width', 1, 255), short(height, 'blend height', 1, 255)
     w.text(base, base, label)
     w.text(base + 2, base, meta['activity'])
-    w.put('I4H6fH', base + 4, seq['flags'] & 0xFFFFFFFF, get('i', p + 16) & 0xFFFF, get('i', p + 20) & 0xFFFF, len(meta['events']), 0,
+    moving = FRAME_MOVEMENT if source and all(get('i', clip + 12) & FRAME_MOVEMENT or model.movements(clip) for clip in source) and any(model.movements(clip) for clip in source) else 0
+    w.put('I4H6fH', base + 4, (seq['flags'] | moving) & 0xFFFFFFFF, get('i', p + 16) & 0xFFFF, get('i', p + 20) & 0xFFFF, len(meta['events']), 0,
           *meta['bounds'], short(get('i', p + 0x38), 'blend count'))
     w.put('2h4f2f2H', base + 44, *meta['params'], *meta['start'], *meta['end'], *meta['fade'], get('i', p + 0x70), get('i', p + 0x74))
     w.put('2B', base + 84, width, height)
@@ -179,15 +223,14 @@ def _sequence(w, base, model, seq, name, clip_name):
     w.offset(base + 42, base, table)
     w.data += bytes(2 * width * height)
     frames, done, rules = [], {}, 0
-    source = seq['animations'] or ([seq['reference_clip']] if seq['reference_clip'] is not None else [])
     if not source: raise Unsupported(f'{label}: a sequence without a clip')
     for n, clip in enumerate(source):
         if clip not in done:
             at = done[clip] = w.place(base, 4)
             fps, flags, count = get('f2i', clip + 8)
+            if model.movements(clip): flags |= FRAME_MOVEMENT
             w.data += struct.pack('<f2i', fps, flags, count) + bytes(CLIP - 12)
             w.text(at + 12, at, model.string(clip + get('i', clip + 4)))
-            if model.movements(clip): raise Unsupported(f'{label}: piecewise movement (use native frame movement)')
             if flags & HAS_CLIP:
                 section, parts = _clip_frames(model, clip)
                 body, places = b'', []
@@ -228,6 +271,8 @@ def _sequence(w, base, model, seq, name, clip_name):
         uses.append(w.add('QhHi4f', layer['guid'], layer['pose'], short(layer['flags'], 'layer flags', -0x8000) & 0xFFFF, 0, *layer['ramp']))
     at = w.place(base, 4)
     locks = model.sequence_ik_locks(seq)
+    # the form has no locks for all autoplay sequences, so each autoplay sequence gets them
+    if seq['flags'] & AUTOPLAY: locks = locks + model.autoplay_ik_locks()
     w.put('H', base + 88, short(len(locks), 'IK lock count'))
     w.offset(base + 90, base, at)
     for lock in locks: w.add('2H2f', lock['chain'], lock['flags'] & 0xFFFF, lock['position'], lock['rotation'])
@@ -333,6 +378,11 @@ def _linear(w, model, raw):
     return at
 
 
+def _turn(quat):
+    """How far a rotation is from none (the sine of half its angle)."""
+    return sum(v * v for v in quat[:3]) ** .5
+
+
 def _procedures(w, model, bones_at):
     """Interpolated and aim bones, then jiggle bones with their two lookup tables."""
     for rule in model.interpolated_bones():
@@ -347,6 +397,17 @@ def _procedures(w, model, bones_at):
         elif kind == 2:
             w.add('3i', rule['control'], len(rule['triggers']), 12)
             for t in rule['triggers']: w.add('f4f3f4f', t['inv_tolerance'], *t['trigger'], *t['pos'], *t['quat'])
+        elif kind == 6:
+            # the client turns the listed bones about the line itself and ignores their own rotations
+            child, straight = model.bones[rule['child']], (0, 0, 0, 1)
+            length = sum(v * v for v in child['pos']) ** .5
+            line = [v / length for v in child['pos']]
+            names = [model.bones[t['bone']]['name'] for t in rule['targets'] if _turn(t['quat']) > 1e-3]
+            if names: raise Unsupported(f'twist bones need their parent\'s orientation in Season 30: {", ".join(names)}')
+            if abs(sum(a * b for a, b in zip(line, child['quat']))) > 5e-4:
+                raise Unsupported(f'{child["name"]}: the child of a twist must not be twisted in the reference pose in Season 30')
+            w.add('I3f2H4f2H2i', 0, *line, rule['control'], 0, *straight, rule['child'], 0, len(rule['targets']), 48)
+            for t in rule['targets']: w.add('2Hf3f4f', t['bone'], 0, t['share'], *t['pos'], *straight)
         else:   # the client reads an attachment's index as a signed byte
             aim = short(rule['aim'], 'aim target', 0, 127 if kind == 4 else 0x7FFF)
             w.add('2H9f', rule['control'], aim, *rule['aimvector'], *rule['upvector'], *rule['basepos'])
@@ -415,8 +476,7 @@ def _clean(name):
 
 
 def rig(model, name):
-    """A rig's Season 30 studio data. Autoplay IK locks have no place in the format."""
-    if model.autoplay_ik_locks(): raise Unsupported(f'{name}: Season 30 rigs have no autoplay IK locks')
+    """A rig's Season 30 studio data. Its autoplay IK locks are in the autoplay sequences (_sequence)."""
     w = Writer(HEADER)
     raw = list(_raw_bones(model))
     w.put('33s', 10, name.rsplit('.', 1)[0][-32:].encode())
