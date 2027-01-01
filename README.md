@@ -24,7 +24,8 @@ format. Profiles describe the surveyed installed builds, not every hotfix in a s
 | `s2` | early v54 / `mdl_` v9 | `.rmdl`, `.vg` revision 1 |
 | `s3` | early v54 / `mdl_` v10 | `.rmdl`, `.vg` revision 1 |
 
-Retail and later self-hostable seasons are future profiles. `--target retail` fails.
+Season 30 output for R5Flowstate comes from converting `s3` output ([R5Flowstate](#r5flowstate)).
+Other seasons are future profiles. `--target retail` fails.
 Studio layout, animation encoding and vertex generation remain separate so later
 profiles can implement their real formats.
 
@@ -51,10 +52,11 @@ followers" below).
 
 `$collisionmodel` and `$collisionjoints` write the native `.phy` beside the model (see
 "Physics" below). `$uipanel` and `$jigglebone` write the native v54 RUI and jiggle-bone
-data (see "RUI panels and jiggle bones" below). The compiler rejects non-jiggle
-procedural bones (axis/quaternion interpolation, aim constraints), IK locks, layers that
-name a sequence by index (`addlayer`/`blendlayer`), QC include-model rig imports and more
-than sixteen influences. Some
+data (see "RUI panels and jiggle bones" below). `$proceduralbones` writes axis and quaternion
+interpolation and aim constraints, `iklock` / `$ikautoplaylock` write IK locks (see "IK
+locks" below), and `addlayer`/`blendlayer` work with `--external-assets`, where a layer
+refers to another sequence asset. The compiler rejects QC include-model rig imports and
+more than sixteen influences, which the format cannot hold. Some
 inherited QC commands remain unimplemented. No TF2 collision or animation structures
 are presented as native Apex output.
 
@@ -189,7 +191,7 @@ three explicit links, permitting intervening twist bones to be skipped. Omit
 direction; `angle_unknown` is the stored scalar, not an angle in degrees. Its
 early-Apex default is cos(30 degrees), verified over 326 native chains. Each chain an
 animation moves without a rule gets a whole-range release, as in studiomdl; `noautoik`
-turns that off. IK locks are not supported.
+turns that off.
 
 ### IK rules
 
@@ -206,14 +208,25 @@ in R5R, measured in game:
   reaches. R5R reads the stored errors of `footstep` rules only, so unlike in Source the
   animated offset from the bone is lost. Animate the target bone where the foot should be.
 - `release`: gives the chain back to the animation.
-- `attachment "<name>"` needs an entity with that attachment near the model. Without one
-  the foot stays where the rule began. Placement on a real target is not tested.
-- `unlatch` compiles, but is not tested in game.
+- `attachment "<name>"`: the S3 client looks for the attachment only on the weapon or
+  viewmodel tied to the animating character, and only within 128 inches. A prop never
+  finds a target, and without one the foot stays where the rule began. (Target search read
+  from the client's code; placement on a weapon is not tested in game.)
+- `unlatch`: the animation's own pose.
 
-The decompiler exports release and touch rules, the only types found in retail files. A
+The decompiler exports every rule type. Retail files contain only releases and touches. A
 touch rule's stored errors go into an `.ik54` file beside the SMD
 (`errorstream "file.ik54"`) and are reused byte for byte until the SMD or the rule
 changes; then they are computed again, with a warning.
+
+### IK locks
+
+`iklock <chain> <position weight> <rotation weight>` on a sequence holds the end of the
+chain where it was before that sequence was blended in. Put it on the sequence that is
+layered over another (the one named by `addlayer`), not on the base: on a base sequence it
+holds the foot at the bind pose. `$ikautoplaylock` takes the same arguments and holds the
+chain against `autoplay` sequences. The client skips autoplay sequences while an entity's
+animation is paused (`Anim_SetPaused`).
 
 ### Bone followers
 
@@ -326,8 +339,7 @@ The rig lists the sequences in the engine's name order (its sequence search need
 and the model lists none, as retail packages them; the rig's node transitions are
 remapped to that order. Autolayers between a model's own imported sequences follow
 them to their packaged paths. A rig with IK chains requires the native external-rig
-sentinel written by `--external-assets`; recompile older outputs. IK locks remain
-unsupported.
+sentinel written by `--external-assets`; recompile older outputs.
 
 The experimental Windows harness prepares a separate R5R directory and records
 spawns, every sequence lookup, playback/movement samples, optional `probe`
@@ -348,6 +360,33 @@ must be handled manually. R5R v2.6.52 has loaded the authored package and played
 its sequences; see VALIDATION.md for the scope and remaining limits.
 Movement samples and screenshots need
 review before claiming geometry or root-motion equivalence.
+
+## R5Flowstate
+
+R5Flowstate's server loads Season 3 assets and its client loads Season 30 ones.
+`tools/pack30.py` converts the compiler's S3 output for the client, packs both forms and
+writes a mod folder that loads them on every map:
+
+```powershell
+.\build\r5studiomdl.exe --target s3 --external-assets --material-guid models/my_material=0123456789abcdef -o out\prop.rmdl prop.qc
+python tools\pack30.py --repak "C:\Tools\RePak\repak.exe" --mod-id Author.MyProps --name props --out out\flowstate out\prop.rmdl
+```
+
+Copy `out\flowstate\Author-MyProps` into the game's `mods` folder and enable
+`Author.MyProps` in `mods\mods.vdf`. Scripts then use the model by its path, as with a
+stock model. Notes:
+
+- The material GUIDs must exist in the Season 30 client. Season 3 materials often do not.
+- The mod's own scripts belong in `scripts/vscripts/<author>_<mod>/` (lower case).
+  R5Flowstate refuses the mod otherwise.
+- Models, rigs, sequences, LODs, skins, body groups, physics, collision, jiggle and other
+  procedural bones, RUI panels, IK rules and sequence IK locks are converted.
+- Season 30 has no place for autoplay IK locks (`$ikautoplaylock`) or sequence keyvalues.
+  The tool stops with an error on a model that has them.
+- Piecewise movement is not converted. Use native frame movement (`rm`).
+
+The format is described in [docs/studio-s30-format.md](docs/studio-s30-format.md) and the
+in-game results in [VALIDATION.md](VALIDATION.md).
 
 ## Retail fields
 
@@ -503,9 +542,9 @@ is a compiler extension for those sequence flags; scale/single-frame bits are de
 SMD when it has tracks. Model keyvalues
 and hitbox sets (unless generated) are exported in every mode, and an include-model
 count of -1 (the external-rig linkage most retail models use) is accepted.
-Default mode rejects known unsupported metadata, including IK locks, other IK rule types,
-weight fixups and non-jiggle procedural bones. RUI panels and jiggle bones are
-exported. `--render-only`
+Default mode rejects known unsupported metadata, such as weight fixups (none in retail).
+IK locks, every IK rule type, sequence keyvalues, procedural bones, RUI panels and jiggle
+bones are exported. `--render-only`
 explicitly discards physics, rigs and sequence metadata; add `--with-physics` to
 keep the PHY. The BVH is not exported: the compiler rebuilds it from the render mesh
 (`$staticprop` trace mesh) and the PHY solids, and `roundtrip54.py` compares it with

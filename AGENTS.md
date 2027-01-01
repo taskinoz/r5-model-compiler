@@ -87,6 +87,16 @@ Read README.md, VALIDATION.md and docs/mdl-v54-format.md before changing writers
   control that must differ (`must_differ`): the first version passed in mid-air, where
   the rules did nothing. Read the code that consumes a field before describing it: the
   error evaluator takes every rule type but only reads the stream for one.
+- Season 30 (R5Flowstate): tools/studio30.py (converter and reader), pack30.py (mod
+  packer), ingame30.py (test mod builder and log judge), tests/test_studio30.py,
+  docs/studio-s30-format.md. `ingame30.py build` takes the `*.report.json` of the R5R test
+  paks; `judge CLIENT_LOG SERVER_LOG --out DIR` decides. Lessons: work in a copy of the
+  game folder; the client logs to platform/logs/client_s30, the server to
+  platform/logs/server/<id>/script_warning.log and only `Warning()` reaches that file, so
+  the client reports through a client command; a refused mod is removed from
+  mods/mods.vdf; client-side props have no collision, so traces use server props; spawn
+  stock models beside the test models (`--control`) before calling a result wrong. The
+  game ships many assets in both forms: compare a converted S3 asset with its S30 twin.
 - RUI panels: v54 replaced TF2's ccw bitfield by face order (ccw faces last) and the
   mask count; per-face masks derive from the bounds. Both rules came from r5apex.exe
   (R5R): scan .pdata functions with capstone for the mesh-header field offsets

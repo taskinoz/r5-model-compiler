@@ -28,6 +28,26 @@ def canonical(render):
     return lods
 
 
+def procedures_equal(model, reference):
+    """Axis, quaternion and aim bone records, with rotations within 1e-5 either sign."""
+    def flat(d):
+        for k in sorted(d):
+            v=d[k]
+            if isinstance(v,list):
+                for x in v: yield from flat(x if isinstance(x,dict) else {k:x})
+            else: yield k,v if isinstance(v,tuple) else (v,)
+    if not (hasattr(model,'attachments') and hasattr(reference,'attachments')): return True  # sequence assets
+    a,b=([list(flat(p)) for p in m.interpolated_bones()] for m in (model,reference))
+    if len(a)!=len(b): return False
+    for p,q in zip(a,b):
+        if [k for k,_ in p]!=[k for k,_ in q]: return False
+        for (k,x),(_,y) in zip(p,q):
+            error=max(abs(s-t) for s,t in zip(x,y))
+            if k in ('quat','trigger'): error=min(error,max(abs(s+t) for s,t in zip(x,y)))
+            if error>1e-5*max(1,*(abs(s) for s in y)): return False
+    return True
+
+
 def compare_animation_metadata(model, reference, metrics=None):
     """Compare the exported sequence subset and every decoded blend frame."""
     differences=[]
@@ -41,7 +61,9 @@ def compare_animation_metadata(model, reference, metrics=None):
         return a==b
     if not equal(model.pose_parameters(),reference.pose_parameters()): differences.append('pose parameters')
     if not equal(model.ik_chains(),reference.ik_chains()): differences.append('IK chains')
+    if not equal(model.autoplay_ik_locks(),reference.autoplay_ik_locks()): differences.append('IK autoplay locks')
     if model.node_names()!=reference.node_names(): differences.append('transition node names')
+    if not procedures_equal(model,reference): differences.append('interpolated bones')
     if [b['name'] for b in model.bones]!=[b['name'] for b in reference.bones]: differences.append('animation bone identities')
     if len(model.sequences)!=len(reference.sequences): differences.append('sequence count')
     for index,(seq,ref) in enumerate(zip(model.sequences,reference.sequences)):
@@ -54,6 +76,8 @@ def compare_animation_metadata(model, reference, metrics=None):
             return (names[entry-1] if entry else None,names[exit_-1] if exit_ else None,flags)
         if nodes(model,seq)!=nodes(reference,ref): differences.append(f'sequence {index} transition nodes')
         if not equal(model.autolayers(seq),reference.autolayers(ref)): differences.append(f'sequence {index} autolayers')
+        if not equal(model.sequence_ik_locks(seq),reference.sequence_ik_locks(ref)): differences.append(f'sequence {index} IK locks')
+        if model.sequence_keyvalues(seq)!=reference.sequence_keyvalues(ref): differences.append(f'sequence {index} keyvalues')
         if not equal(model.unk_cc(seq),reference.unk_cc(ref)): differences.append(f'sequence {index} unk_cc table')
         a,b=model.sequence_metadata(seq),reference.sequence_metadata(ref)
         for field in a:

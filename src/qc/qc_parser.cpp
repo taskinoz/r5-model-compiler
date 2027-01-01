@@ -1008,6 +1008,8 @@ std::shared_ptr<QcAnimation> Parser::ImpliedAnimation(const std::string& seqName
     auto a = std::make_shared<QcAnimation>();
     a->implied = true;
     a->name = "@" + seqName;
+    // a blend of files: each clip needs its own name (they were all "@<sequence>")
+    for (int n = 1; m_.FindAnimation(a->name) >= 0; n++) a->name = "@" + seqName + "_" + std::to_string(n);
     a->file = file;
     a->adjust = m_.defaultAdjust;
     a->rotation = m_.defaultRotation;

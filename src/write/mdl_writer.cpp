@@ -73,6 +73,7 @@ private:
     void WriteHeader();
     void WriteSourceFiles();
     void WriteBones();
+    void WriteInterpolatedBones(size_t boneBase);
     void WriteProceduralBones(size_t boneBase);
     void WriteAttachments();
     void WriteHitboxes();
@@ -160,6 +161,7 @@ void MdlWriter::WriteBones() {
         b_.PatchI32(p + 0xAC, m_.SurfacePropId(bn.surfaceProp));  // the game's surface id
         b_.PatchI32(p + 0xB4, bn.bvhEntry);
     }
+    WriteInterpolatedBones(base);
     WriteProceduralBones(base);
     // the bone-controller offset is the unpadded end of the procedural tables (all 114
     // retail jiggle models; padding here crashed R5R); attachments follow 4-aligned
@@ -200,6 +202,22 @@ void MdlWriter::WriteProceduralBones(size_t boneBase) {
     std::vector<uint8_t> slotOf(m_.bones.size(), 255);
     for (size_t s = 0; s < slots.size(); s++) slotOf[slots[s]] = static_cast<uint8_t>(s);
     for (uint8_t s : slotOf) b_.U8(s);
+}
+
+// Axis and quaternion interpolation and aim constraints (types 1-4). No retail S0-S3
+// model has one, but the S3 client still evaluates them (r5apex.exe+0x1D8C10 jumps on
+// bone +0x98) from Valve's records, found through the bone's own offset at +0x9C. The
+// header's procedural tables serve the jiggle weights only, so these bones stay out of
+// them; the records come before the jiggle ones.
+void MdlWriter::WriteInterpolatedBones(size_t boneBase) {
+    for (size_t i = 0; i < m_.bones.size(); i++) {
+        const CBone& bn = m_.bones[i];
+        if (bn.procData.empty() || !bn.proctype) continue;
+        size_t p = boneBase + i * kBoneSize;
+        b_.PatchI32(p + 0x98, bn.proctype);
+        b_.PatchI32(p + 0x9C, Rel(p));
+        b_.Append(bn.procData);
+    }
 }
 
 void MdlWriter::WriteAttachments() {
@@ -904,7 +922,7 @@ std::vector<uint8_t> MdlWriter::Run() {
                           H_FLEXCONTROLLERINDEX, H_FLEXRULEINDEX, H_UIPANELOFFSET, H_KEYVALUEINDEX,
                           H_LOCALIKAUTOPLAYLOCKINDEX, H_INCLUDEMODELINDEX, H_FLEXCONTROLLERUIINDEX,
                           H_SOURCEFILENAMEOFFSET, H_SRCBONETRANSFORMINDEX, H_UNKSTRINGOFFSET, H_BONEFOLLOWEROFFSET})
-            Hdr(field, 0);
+            if (field != H_LOCALIKAUTOPLAYLOCKINDEX || m_.ikAutoplayLocks.empty()) Hdr(field, 0);
     }
     Hdr(H_LENGTH, static_cast<int>(b_.Size()));
     return b_.Data();
@@ -952,10 +970,12 @@ std::vector<uint8_t> WriteRig54(const CompiledModel& model) {
         if (bone.jiggle >= 0 || bone.proctype) bone.flags &= 0x20;
         bone.proctype = 0;
         bone.jiggle = -1;
+        bone.procData.clear();
     }
     // retail rigs carry no attachments (all 138 S3 rigs); the model keeps them
     rig.hitboxSets = model.hitboxSets;
     rig.ikChains = model.ikChains;
+    rig.ikAutoplayLocks = model.ikAutoplayLocks;  // they name the rig's chains
     rig.poseParams = model.poseParams;
     // the rig owns the transition node names its sequence assets refer to (62 S3 rigs)
     rig.nodeNames = model.nodeNames;

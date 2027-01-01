@@ -30,7 +30,7 @@ try {
         & python -I (Join-Path $work 'tools\bvh54.py') (Join-Path $work "out\$target\physics_box.rmdl") | Out-Null
         if ($LASTEXITCODE) { throw "Packaged $target physics example has no readable BVH." }
     }
-    foreach ($tool in @('pack54.py','ingame54.py')) {
+    foreach ($tool in @('pack54.py','ingame54.py','pack30.py','ingame30.py')) {
         & python -I (Join-Path $work "tools\$tool") --help | Out-Null
         if ($LASTEXITCODE) { throw "Packaged $tool did not start." }
     }

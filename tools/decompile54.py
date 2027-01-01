@@ -185,13 +185,16 @@ def export_physics(m, out, target):
 def export_keyvalues(m):
     """The model keyvalues (studiohdr 0x140) as a $keyvalues block. Retail text is compact,
     `mdlkeyvalue{prop_data{base "X"}}`; the compiler writes the same form back."""
+    return keyvalue_lines(m,m.get('i',0x140),m.get('i',0x144),'$keyvalues')
+
+
+def keyvalue_lines(m, index, size, command):
     import re
-    index,size=m.get('i',0x140),m.get('i',0x144)
     if not size: return []
     text=m.data[index:index+size].split(b'\0')[0].decode('utf-8')
     tokens=re.findall(r'"[^"]*"|[{}]|[^\s{}"]+',text)
     if tokens[:2]!=['mdlkeyvalue','{'] or tokens[-1]!='}': raise ValueError('unexpected model keyvalue text')
-    lines=['$keyvalues','{']; depth=1; i=2
+    lines=[command,'{']; depth=1; i=2
     while i<len(tokens)-1:
         t=tokens[i]
         if t=='}': depth-=1; lines.append('  '*depth+'}'); i+=1; continue
@@ -319,6 +322,7 @@ def export_skeleton(m, *, metadata=True):
             lines+=['$ikchain '+qc_quote(chain['name'])+' '+names[-1]+' links '+' '.join(names)+
                     ' knee '+' '.join(format(x,'.9g') for x in links[0]['knee'])+
                     ' angle_unknown '+format(chain['unknown'],'.9g')]
+        lines+=ik_lock_lines(m,m.autoplay_ik_locks(),'$ikautoplaylock')
     return lines
 
 
@@ -354,11 +358,82 @@ def write_error_stream(path, smd, index, errors):
     Path(path).write_bytes(data)
 
 
+def general_ik_rule(m, desc, k, smd):
+    """One rule of any type with every stored field spelled out."""
+    frames=m.get('i',desc+16); r=m.ik_rules(desc)[k]; chains=m.ik_chains()
+    kind={1:'touch',3:'footstep',4:'release',5:'attachment',6:'unlatch'}[r['type']]
+    def frame(value):
+        f=value*max(frames-1,1); n=round(f)
+        if not math.isfinite(f) or abs(f-n)>1e-3: raise ValueError('IK rule range is not on a frame')
+        return n
+    if r['drop'] or r['top'] or r['unknown_60'] or (r['attachment'] and kind!='attachment'):
+        raise ValueError('unknown IK rule fields')
+    text=' ikrule %s %s'%(qc_quote(chains[r['chain']]['name']),kind)
+    if kind in ('touch','attachment') and not -1<=r['bone']<len(m.bones): raise ValueError('IK rule bone outside skeleton')
+    bone=m.bones[r['bone']]['name'] if r['bone']>=0 else ''
+    if kind=='touch': text+=' '+qc_quote(bone)
+    elif r['bone'] and kind!='attachment': raise ValueError('IK rule with an unexpected bone')
+    if kind=='attachment':
+        text+=' '+qc_quote(r['attachment'])
+        text+=' bone '+qc_quote(bone) if bone else ' fakeorigin '+' '.join(format(x,'.9g') for x in r['pos'])
+    if r['slot']!=r['chain']: text+=' target %d'%r['slot']
+    g=lambda v: format(v,'.9g')
+    if frames>1: text+=' range %d %d %d %d contact %d'%(*(frame(r[x]) for x in ('start','peak','tail','end')),frame(r['contact']))
+    text+=' height %s radius %s floor %s endheight %s'%tuple(g(r[x]) for x in ('height','radius','floor','end_height'))
+    if any(r['pos']) or any(r['q']): text+=' storedtarget '+' '.join(g(x) for x in (*r['pos'],*r['q']))
+    errors=m.ik_errors(desc,k)
+    if errors:
+        stream='%s_ik%d.ik54'%(smd.stem,k)
+        write_error_stream(smd.with_name(stream),smd,r['index'],errors)
+        text+=' errorstream '+qc_quote(stream)
+    return text
+
+
+def export_interpolated_bones(m, out):
+    """Procedural bones of types 1-4 as studiomdl's $proceduralbones files: .vrd for
+    quaternion interpolation and aim constraints, .txt for axis interpolation."""
+    from decompile53 import quat_matrix
+    g=lambda v: format(v,'.9g'); many=lambda vs: ' '.join(g(v) for v in vs)
+    euler=lambda q: tuple(math.degrees(v) for v in matrix_angles(quat_matrix(q)))
+    vrd=[]; axis=[]
+    names=[b['name'] for b in m.bones]
+    parent=lambda k: names[m.bones[k]['parent']] if m.bones[k]['parent']>=0 else ''
+    for p in m.interpolated_bones():
+        k=p['bone']; c=p['control']
+        if p['type']==1:
+            axis+=['bone "%s" "%s" "%s" "%s" %d'%(names[k],parent(k),names[c],parent(c),p['axis']+1),'basepos 0 0 0']
+            axis+=['axis %d %s %s'%(j,many(p['pos'][j]),many(euler(p['quat'][j]))) for j in range(6)]
+        elif p['type']==2:
+            vrd+=['<helper> %s %s %s %s'%(names[k],parent(k),parent(c),names[c]),'<display> 1 1 1 0','<basepos> 0 0 0']
+            vrd+=['<trigger> %s %s %s %s'%(g(math.degrees(1/t['inv_tolerance']) if t['inv_tolerance'] else 0),
+                                           many(euler(t['trigger'])),many(euler(t['quat'])),many(t['pos'])) for t in p['triggers']]
+        else:
+            aim=m.attachments[p['aim']]['name'] if p['type']==4 else names[p['aim']]
+            vrd+=['<aimconstraint> %s %s %s'%(names[k],names[c],aim),'<aimvector> '+many(p['aimvector']),
+                  '<upvector> '+many(p['upvector']),'<basepos> '+many(p['basepos'])]
+    lines=[]
+    if vrd:
+        (out/'procedural.vrd').write_text('\n'.join(vrd)+'\n',encoding='utf-8'); lines+=['$proceduralbones "procedural.vrd"']
+    if axis:
+        (out/'axisinterp.txt').write_text('version 1\nproceduralbones\n'+'\n'.join(axis)+'\nend\n',encoding='utf-8')
+        lines+=['$proceduralbones "axisinterp.txt"']
+    return lines
+
+
+def ik_lock_lines(m, locks, command):
+    chains=m.ik_chains(); lines=[]
+    for l in locks:
+        if l['flags']: raise ValueError('unsupported IK lock flags')
+        lines+=[command+' '+qc_quote(chains[l['chain']]['name'])+' '+format(l['position'],'.9g')+' '+format(l['rotation'],'.9g')]
+    return lines
+
+
 def ik_rule_options(m, desc, smd):
     """QC ikrule options for an animation's IK rules: whole-range releases (studiomdl's
     automatic ones: index k, slot = chain, bone 0, range 0-0-1-1, no error stream; the only
-    kind in S3's own sequence assets) and touch rules (R5R's leviathan sequences), whose
-    error stream is kept in <smd>_ik<n>.ik54. Anything else is refused."""
+    kind in S3's own sequence assets), touch rules (R5R's leviathan sequences) and the
+    other types and ranges this compiler writes. An error stream is kept in
+    <smd>_ik<n>.ik54."""
     import struct
     count=m.get('i',desc+0x24)
     if not count: return ''
@@ -368,14 +443,16 @@ def ik_rule_options(m, desc, smd):
         q=base+k*IK_RULE_SIZE
         words=list(struct.unpack_from('<34I',m.data,q))
         index,kind,chain,bone,slot=struct.unpack_from('<5i',m.data,q)
-        if kind not in (1,4) or not 0<=chain<len(chains):
+        if kind not in (1,3,4,5,6) or not 0<=chain<len(chains):
             raise ValueError('IK rule type %d needs a richer native export'%kind)
+        if kind in (3,5,6):
+            options+=general_ik_rule(m,desc,k,smd); continue
         expected=[0]*34; expected[1]=kind; expected[2]=expected[4]=chain
         # start and peak 0, tail and end 1
         expected[0x6C//4]=expected[0x70//4]=0x3F800000
         if kind==4:
             expected[0]=k; expected[0x58//4]=(count-k)*IK_RULE_SIZE
-            options+=' ikrule '+qc_quote(chains[chain]['name'])+' release'
+            option=' ikrule '+qc_quote(chains[chain]['name'])+' release'
         else:
             if not 0<=bone<len(m.bones): raise ValueError('IK rule bone outside skeleton')
             expected[0]=index&0xFFFFFFFF; expected[3]=bone
@@ -383,11 +460,11 @@ def ik_rule_options(m, desc, smd):
             errors=m.ik_errors(desc,k)
             stream='%s_ik%d.ik54'%(smd.stem,k)
             write_error_stream(smd.with_name(stream),smd,index,errors)
-            options+=' ikrule %s touch %s'%(qc_quote(chains[chain]['name']),qc_quote(m.bones[bone]['name']))
-            if frames>1: options+=' range 0 0 %d %d'%(frames-1,frames-1)
-            options+=' errorstream '+qc_quote(stream)
-        if words!=expected:
-            raise ValueError('IK rule fields outside the known release/touch forms need a richer native export')
+            option=' ikrule %s touch %s'%(qc_quote(chains[chain]['name']),qc_quote(m.bones[bone]['name']))
+            if frames>1: option+=' range 0 0 %d %d'%(frames-1,frames-1)
+            option+=' errorstream '+qc_quote(stream)
+        if words!=expected: option=general_ik_rule(m,desc,k,smd)
+        options+=option
     return options
 
 
@@ -403,8 +480,8 @@ def export_sequences(m, out, *, namespace="", asset_paths=()):
     for si,seq in enumerate(m.sequences):
         p=seq['offset']
         # These fields have no supported source representation in this exporter.
-        if any(m.get('i',p+off) for off in (0x40,0x64,0x88,0x8C,0xA4,0xB0)) or any(m.get('f',p+off) for off in (0x7C,0x80,0x84)):
-            raise ValueError('sequence nodes/layers/IK/keyvalues need a richer native export')
+        if any(m.get('i',p+off) for off in (0x40,0x64,0x88,0x8C)) or any(m.get('f',p+off) for off in (0x7C,0x80,0x84)):
+            raise ValueError('unknown sequence fields need a richer native export')
         meta=m.sequence_metadata(seq)
         # a 1x1 descriptor without a clip holds the reference pose (retail ref, ragdoll)
         reference=not seq['animations']
@@ -493,6 +570,8 @@ def export_sequences(m, out, *, namespace="", asset_paths=()):
             if layer['flags']: text+=' flags 0x%x'%layer['flags']
             if any(layer['ramp']): text+=' range '+' '.join(format(x,'.9g') for x in layer['ramp'])
             lines+=[text]
+        lines+=['  '+l for l in ik_lock_lines(m,m.sequence_ik_locks(seq),'iklock')]
+        lines+=['  '+l for l in keyvalue_lines(m,p+m.get('i',p+0xAC),m.get('i',p+0xB0),'keyvalues')]
         for record in m.unk_cc(seq):
             bone=m.bones[record['bone']]['name'] if record['bone']>=0 else ''
             lines+=['  weightramp '+qc_quote(bone)+' '+' '.join(format(x,'.9g') for x in (record['value'],*record['ramp']))]
@@ -534,13 +613,12 @@ def decompile(path, outdir, target, *, render_only=False, with_physics=False):
     # The BVH is rebuilt by the compiler from the render mesh ($staticprop trace) and the
     # PHY solids, so it is not listed here; roundtrip54 compares it.
     for label,offset in [
-                         ('include models',0x158),
-                         ('IK autoplay locks',0x148)]:
+                         ('include models',0x158)]:
         # include-model count -1 is not an include model: it is the external-rig linkage
         # (the loader builds the virtual rig from asset references), 386 of 581 S3 models
         if offset==0x158 and m.get('i',offset)==-1: continue
         if m.get('i',offset): unsupported.append(label)
-    if any(b['proctype'] not in (0,5) for b in m.bones): unsupported.append('non-jiggle bone procedures')
+    if any(b['proctype'] not in (0,1,2,3,4,5) for b in m.bones): unsupported.append('unknown bone procedures')
     if unsupported and not render_only:
         raise ValueError('unsupported for native export: '+', '.join(unsupported)+'; use --render-only for an explicit geometry export')
     skeleton=[(b['pos'],b['rot'],b['scale']) for b in m.bones]
@@ -661,6 +739,7 @@ def decompile(path, outdir, target, *, render_only=False, with_physics=False):
         lines+=['$lod '+format(distance,'.9g')+' {']
         lines+=['  replacemodel '+qc_quote(f'{b}_lod0.dmx')+' '+qc_quote(f'{b}_lod{li}.dmx') for b in model_files]
         lines+=['}']
+    if not render_only: lines+=export_interpolated_bones(m,out)
     lines+=export_keyvalues(m)+export_hitboxes(m)+export_ui_panels(m)+export_jiggle_bones(m)
     for a in m.attachments:
         lines+=['$attachment '+qc_quote(a['name'])+' '+qc_quote(m.bones[a['bone']]['name'])+' 0 0 0 matrix '+' '.join(format(x,'.9g') for x in a['matrix'])]

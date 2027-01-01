@@ -224,8 +224,6 @@ int main(int argc, char** argv) {
             phy = WritePHY54(model.physics, target == "s3", 0);
             model.physics.apexPhySize = static_cast<int>(phy.size());
         }
-        for(auto& bone:model.bones) if(bone.proctype && bone.proctype!=5)
-            Fatal("Apex procedural bones other than jiggle bones are not implemented (retail S0-S3 uses only jiggle bones)");
         if(model.bones.size()>255 && !model.jiggles.empty())
             Fatal("Apex jiggle bones need at most 255 bones (the procedural tables index bones with bytes)");
         if(!model.includeModels.empty())
@@ -238,10 +236,22 @@ int main(int argc, char** argv) {
             if(!solid) Fatal("$bonefollower \"%s\": the bone has no solid of its own; give it one with $collisionjoints",
                              model.bones[follower].name.c_str());
         }
-        for (const auto& seq : model.sequences) if (!seq.layers.empty())
-            Fatal("sequence %s: Apex layers name a sequence asset; use autolayer \"<asset path>\" instead of addlayer/blendlayer", seq.label.c_str());
         // the command line or the QC ($externalassets) asks for the rig/sequence assets
         const bool assets = externalAssets || model.externalAssetRig;
+        // addlayer/blendlayer name a sequence of this QC; v54 layers name a sequence asset,
+        // so they refer to the asset that sequence is written as
+        for (auto& seq : model.sequences) {
+            if (!seq.layers.empty() && !assets)
+                Fatal("sequence %s: Apex layers name a sequence asset, so addlayer/blendlayer need $externalassets (or --external-assets)", seq.label.c_str());
+            for (const auto& l : seq.layers) {
+                CSequence::AssetLayer o;
+                o.guid = AssetGuid(model.sequences.at(l.sequence).label);
+                o.pose = l.pose; o.flags = l.flags;
+                o.start = l.start; o.peak = l.peak; o.tail = l.tail; o.end = l.end;
+                seq.assetLayers.push_back(o);
+            }
+            seq.layers.clear();
+        }
         if(assets && (model.sequences.empty() || model.sequences.front().label!="ref")) {
             CSequence reference;
             reference.label="ref";
@@ -274,6 +284,7 @@ int main(int argc, char** argv) {
             render.modelAnimations = 0;
             render.poseParams.clear();
             render.ikChains.clear();
+            render.ikAutoplayLocks.clear();
             render.nodeNames.clear();
             render.localNodeUnk = 0;
         }

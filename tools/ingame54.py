@@ -518,14 +518,15 @@ def write_probe(runtime,models,controls=()):
     # each pose set (pose parameter name -> value) samples the sequences again; its
     # samples are labelled <sequence>@<set index>. Autolayers driven by a pose parameter
     # only contribute when it is set. The CLIENT VM's SetPoseParameter takes the name
-    # (it has no LookupPoseParameterIndex).
-    visual+=['void function R5C_PoseOne( entity prop, int index, string label, string tag, array<float> cycles, array<string> names, table<string,float> poses )','{',
+    # (it has no LookupPoseParameterIndex). The client skips autoplay sequences on a paused
+    # prop, so a model with 'running' (its clip must not move) is sampled unpaused.
+    visual+=['void function R5C_PoseOne( entity prop, int index, string label, string tag, array<float> cycles, array<string> names, table<string,float> poses, bool paused )','{',
              '  if ( prop.LookupSequence( label ) < 0 ) { print( format( "R5C_POSE_MISSING %d %s\\n", index, label ) ); return }',
              '  prop.Anim_Play( label )',
              '  foreach ( string p, float v in poses ) prop.SetPoseParameter( p, v )',
              '  foreach ( float c in cycles )','  {',
              '    prop.SetCycle( c )',
-             '    prop.Anim_SetPaused( true )',
+             '    prop.Anim_SetPaused( paused )',
              '    WaitFrame()',
              '    WaitFrame()',
              '    foreach ( string n in names )','    {',
@@ -580,7 +581,7 @@ def write_probe(runtime,models,controls=()):
                 raise ValueError('invalid pose set')
             tag=f'@{s}' if 'pose_sets' in spec else ''
             visual+=['    {','      table<string,float> poses = {'+', '.join(f'[{literal(p)}] = {float(v):.6f}' for p,v in poses.items())+'}']
-            visual+=[f'      R5C_PoseOne( prop, {i}, {literal(label)}, {json.dumps(tag)}, cycles, names, poses )' for label in spec['sequences']]
+            visual+=[f'      R5C_PoseOne( prop, {i}, {literal(label)}, {json.dumps(tag)}, cycles, names, poses, {json.dumps(not spec.get("running"))} )' for label in spec['sequences']]
             visual+=['    }']
         visual+=['  }','  prop.Destroy()']
     visual+=['  print( "R5C_POSE_DONE\\n" )','}']
@@ -704,7 +705,9 @@ def summarize_pose(log,models):
             continue
         if worst>tol: out['failures'].append(f'{m["path"]}: attachment origin differs by {worst:.4f}')
         if worst_angle>atol: out['failures'].append(f'{m["path"]}: attachment angle differs by {worst_angle:.4f}')
-        if moved<=tol: out['failures'].append(f'{m["path"]}: reference attachments did not move (comparison not sensitive)')
+        # a motionless ('running') clip needs a must_differ control in its group instead
+        control=spec.get('running') and any('must_differ' in r['pose_compare'] and r['pose_compare'].get('group')==spec.get('group') for _,r in indexed)
+        if moved<=tol and not control: out['failures'].append(f'{m["path"]}: reference attachments did not move (comparison not sensitive)')
     return out
 
 

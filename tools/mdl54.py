@@ -59,9 +59,9 @@ class Model(Reader):
     def __init__(self, path, target):
         if target not in PROFILES:
             raise ValueError('choose an explicit s0/s1/s2/s3 target')
-        self.path = Path(path)
+        self.path = None if isinstance(path, bytes) else Path(path)
         self.target = target
-        super().__init__(self.path.read_bytes())
+        super().__init__(path if isinstance(path, bytes) else self.path.read_bytes())
         self.span(0, 0x224)
         if self.get('4s', 0) != b'IDST' or self.get('i', 4) != 54:
             raise ValueError('expected native IDST v54')
@@ -318,6 +318,52 @@ class Model(Reader):
                 links.append(dict(bone=bone,knee=knee))
             chains.append(dict(name=self.string(p+self.get('i',p)),type=self.get('i',p+4),unknown=unknown,links=links))
         return chains
+
+    def _ik_locks(self,count,start):
+        out=[]; chains=len(self.ik_chains()) if count else 0
+        for p in self.array(count,start,16):
+            chain,position,rotation,flags=self.get('i2fi',p)
+            if not 0<=chain<chains or not (math.isfinite(position) and math.isfinite(rotation)): raise ValueError('invalid IK lock')
+            out.append(dict(chain=chain,position=position,rotation=rotation,flags=flags))
+        return out
+
+    def sequence_ik_locks(self,seq):
+        """A sequence's IK locks (0xA4 count, 0xA8 offset; 16 bytes: chain, position weight,
+        local rotation weight, flags). No retail file has any; layout read from the S3
+        client (r5apex.exe+0x1DAD60)."""
+        p=seq['offset']; return self._ik_locks(self.get('i',p+0xA4),p+self.get('i',p+0xA8))
+
+    def sequence_keyvalues(self,seq):
+        p=seq['offset']; size=self.get('i',p+0xB0); at=p+self.get('i',p+0xAC)
+        return self.data[at:at+size].split(b'\0')[0].decode('utf-8') if size else ''
+
+    def autoplay_ik_locks(self):
+        """The locks held against autoplay layers (studiohdr 0x148 count, 0x14C offset)."""
+        return self._ik_locks(self.get('i',0x148),self.get('i',0x14C))
+
+    def interpolated_bones(self):
+        """Procedural bones of types 1-4 (axis and quaternion interpolation, aim at a bone
+        or an attachment), in bone order: Valve's records at bone + the offset at +0x9C."""
+        out=[]
+        for k,b in enumerate(self.bones):
+            kind=b['proctype']
+            if kind not in (1,2,3,4): continue
+            p=self.get('i',0xA4)+0xB8*k; r=p+self.get('i',p+0x9C)
+            if kind==1:
+                control,axis=self.get('2i',r)
+                d=dict(control=control,axis=axis,pos=[self.get('3f',r+8+12*j) for j in range(6)],quat=[self.get('4f',r+80+16*j) for j in range(6)])
+                if not 0<=axis<3: raise ValueError('invalid interpolation axis')
+            elif kind==2:
+                control,count,at=self.get('3i',r)
+                d=dict(control=control,triggers=[dict(inv_tolerance=self.get('f',q),trigger=self.get('4f',q+4),pos=self.get('3f',q+20),quat=self.get('4f',q+32))
+                                                 for q in self.array(count,r+at,48)])
+            else:
+                control,aim=self.get('2i',r)
+                d=dict(control=control,aim=aim,aimvector=self.get('3f',r+8),upvector=self.get('3f',r+20),basepos=self.get('3f',r+32))
+                if not 0<=aim<(len(self.bones) if kind==3 else len(self.attachments)): raise ValueError('aim target out of range')
+            if not 0<=control<len(self.bones): raise ValueError('procedural control bone outside skeleton')
+            out.append(dict(bone=k,type=kind,**d))
+        return out
 
     def _many(self,fmt,offset,count):
         # get() returns a bare value for one item
@@ -724,8 +770,8 @@ class Model(Reader):
 class SequenceAsset(Model):
     """Standalone native sequence data interpreted with its owning rig."""
     def __init__(self,path,rig):
-        self.path=Path(path); self.target=rig.target; self.rig=rig
-        Reader.__init__(self,self.path.read_bytes()); self.span(0,0xD0)
+        self.path=None if isinstance(path,bytes) else Path(path); self.target=rig.target; self.rig=rig
+        Reader.__init__(self,path if isinstance(path,bytes) else self.path.read_bytes()); self.span(0,0xD0)
         if self.get('i',0): raise ValueError('unsupported standalone sequence base selector')
         self.bones=rig.bones; self.meshes=[]; self.materials=[]
         indices=[self.get('i',p) for p in self.array(self.get('i',0x38),self.get('i',0x3C),4)]
@@ -743,6 +789,7 @@ class SequenceAsset(Model):
 
     def pose_parameters(self): return self.rig.pose_parameters()
     def ik_chains(self): return self.rig.ik_chains()
+    def autoplay_ik_locks(self): return self.rig.autoplay_ik_locks()
     def node_names(self): return self.rig.node_names()
 
 

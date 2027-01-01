@@ -482,6 +482,28 @@ Measured on all 748 procedural bones in 114 S0-S3 models; every one is a jiggle 
   (in all 114 models; R5R crashed when it pointed past zero padding); the attachments
   follow 4-aligned.
 
+## Other procedural bones
+
+Read from the S3 client and confirmed in R5R; retail S0-S3 files have none. The bone needs
+flag 0x4; its type is at bone +0x98 and its record at bone + the offset at +0x9C. Types 1
+(axis interpolation), 2 (quaternion interpolation), 3 (aim at bone) and 4 (aim at
+attachment) use TF2's record layouts. Type 5 is a jiggle bone and 6 a twist bone. The header
+fields 0x198..0x1A0 list jiggle bones only.
+
+## IK locks and rule targets
+
+Read from the S3 client and confirmed in R5R (except the attachment search); retail S0-S3
+files have no locks.
+
+- Lock record, 16 bytes: int chain, float position weight, float local rotation weight,
+  int flags. Sequence locks: count 0xA4, offset 0xA8 of the sequence. Autoplay locks: count
+  0x148, offset 0x14C of the studiohdr (the rig's, with an external rig).
+- Sequence locks are read before the sequence is blended in and solved after its layers.
+- Autoplay sequences (flag 0x8) are skipped while the entity's animation is paused.
+- An `attachment` rule's target is searched only on the weapon or viewmodel tied to the
+  animating character, within 128 inches. Footstep rules trace, touch rules use the bone,
+  and all other types take the chain's own animated place.
+
 ## Linear bones (studiohdr 0x194)
 
 Every multi-bone retail model has a linear bone table (677 of 677 surveyed S0/S3

@@ -121,7 +121,7 @@ class Compiler54(unittest.TestCase):
         qci=import_animations(rig,[seq],self.work/'import','s3')
         before={p.name:p.read_bytes() for p in qci.parent.iterdir()}
         data=bytearray(seq.read_bytes());struct.pack_into('<i',data,0x88,1);seq.write_bytes(data)
-        with self.assertRaisesRegex(ValueError,'nodes/layers/IK/keyvalues'):
+        with self.assertRaisesRegex(ValueError,'unknown sequence fields'):
             import_animations(rig,[seq],qci.parent,'s3')
         self.assertEqual({p.name:p.read_bytes() for p in qci.parent.iterdir()},before)
         struct.pack_into('<i',data,0x88,0);seq.write_bytes(data)
@@ -327,8 +327,14 @@ class Compiler54(unittest.TestCase):
         for i in range(4):
             self.assertEqual(compare_animation_metadata(SequenceAsset(rebuilt.with_suffix(f'.seq{i}.rseq'),new_rig),
                                                         SequenceAsset(sequences[i],rig)),[])
-        # local-index layers are refused for Apex
-        self.run_compiler(qc.replace('autolayer 0x0123456789abcdef','addlayer idle'),target='s3',name='layers-local',ok=False)
+        # addlayer/blendlayer name a sequence of the QC: the layer refers to its asset
+        local=qc.replace('autolayer 0x0123456789abcdef','blendlayer idle 0 1 2 3 spline')
+        out2,_=self.run_compiler(local,target='s3',name='layers-local',extra=['--external-assets'])
+        layers=[l for i in range(4) for a in [SequenceAsset(out2.with_suffix(f'.seq{i}.rseq'),Model(out2.with_suffix('.rrig'),'s3'))]
+                for l in a.autolayers(a.sequences[0])]
+        self.assertIn((asset_guid('idle'),0x40),[(l['guid'],l['flags']) for l in layers])
+        # inside a model there is no asset to refer to
+        self.run_compiler(local,target='s3',name='layers-embedded',ok=False)
 
     def test_all_zero_delta_and_stored_animation_flags(self):
         # an all-zero delta clip is stored as all-zeros (0x20, no tracks or data);
@@ -1455,6 +1461,93 @@ class Compiler54(unittest.TestCase):
             source=decompile(out,self.work/(target+'export'),target)
             rebuilt,_=self.run_compiler(source.read_text(),target=target,name=target+'rebuilt',extra=['-path',str(source.parent)])
             self.assertEqual(validate(rebuilt,target,out,animation_metadata=True)['differences'],[])
+
+    def leg(self,count=60):
+        bones=[dict(name='root',parent=-1),dict(name='hip',parent=0),dict(name='knee',parent=1),dict(name='foot',parent=2),dict(name='target',parent=0)]
+        one=(1,1,1)
+        frames=[[((0,0,0),(0,0,0),one),((5,0,40),(0,.3*math.sin(f*.1),0),one),((0,0,-20),(0,.2,.1),one),
+                 ((0,0,-18),(0,0,.001*f),one),((f*.1,3,1),(0,0,.01*f),one)] for f in range(count)]
+        write_smd(self.work/'legmesh.smd',bones,frames[:1],self.tris); write_smd(self.work/'leg.smd',bones,frames)
+        return ('$modelname "test/leg.rmdl"\n$origin 0 0 0 -90\n$body body "legmesh.smd"\n'
+                '$ikchain other target links knee foot target\n$ikchain leg foot links hip knee foot\n$bonemerge "target"\n')
+
+    def reimport(self,out,name):
+        # rig + sequences to QC and back: equal metadata
+        from import_anim54 import import_animations
+        rig=Model(out.with_suffix('.rrig'),'s3'); sequences=sorted(out.parent.glob(out.stem+'.seq*.rseq'),key=lambda p: int(p.stem.rsplit('seq',1)[1]))
+        qci=import_animations(rig.path,sequences,self.work/(name+'-src'),'s3')
+        host='$modelname "test/leg.rmdl"\n$origin 0 0 0 -90\n$body body "legmesh.smd"\n$include "'+str(qci).replace(chr(92),'/')+'"\n'
+        again,_=self.run_compiler(host,target='s3',name=name+'-again',extra=['--external-assets','-path',str(qci.parent)])
+        new=Model(again.with_suffix('.rrig'),'s3')
+        self.assertEqual(new.autoplay_ik_locks(),rig.autoplay_ik_locks())
+        # not 0, "ref": its clip is the host mesh's own pose, whose IK bones the first
+        # compile realigned (as studiomdl does for chains)
+        for i,p in list(enumerate(sequences))[1:]:
+            self.assertEqual(compare_animation_metadata(SequenceAsset(again.with_suffix(f'.seq{i}.rseq'),new),SequenceAsset(p,rig)),[])
+        return qci.read_text()
+
+    def test_ik_locks_and_sequence_keyvalues(self):
+        qc=self.leg()+('$ikautoplaylock leg 1 0.25\n$sequence idle "legmesh.smd"\n'
+            '$sequence wave { "leg.smd" noautoik iklock leg 1 0 iklock other .5 .1 keyvalues { faceposer { "type" "gesture" } } }\n')
+        locks=[dict(chain=1,position=1.,rotation=0.,flags=0),dict(chain=0,position=.5,rotation=struct.unpack('f',struct.pack('f',.1))[0],flags=0)]
+        for target in PROFILES:
+            out,_=self.run_compiler(qc,target=target,name='lock'+target); m=Model(out,target)
+            self.assertEqual(m.autoplay_ik_locks(),[dict(chain=1,position=1.,rotation=.25,flags=0)])
+            self.assertEqual(m.sequence_ik_locks(m.sequences[1]),locks)
+            source=decompile(out,self.work/('lock-src'+target),target)
+            again,_=self.run_compiler(source.read_text(),target=target,name='lock2'+target,extra=['-path',str(source.parent)])
+            self.assertEqual(validate(again,target,out,animation_metadata=True)['differences'],[])
+        # with a rig, the rig owns the chains, so the locks go there and not into the model
+        out,_=self.run_compiler(qc,target='s3',name='lockrig',extra=['--external-assets'])
+        self.assertEqual(Model(out,'s3').autoplay_ik_locks(),[])
+        self.assertEqual(Model(out.with_suffix('.rrig'),'s3').autoplay_ik_locks()[0]['chain'],1)
+        text=self.reimport(out,'lockrig')
+        self.assertIn('$ikautoplaylock "leg" 1 0.25',text); self.assertIn('"type" "gesture"',text)
+
+    def test_every_ik_rule_type_reimports(self):
+        qc=self.leg()+'$sequence idle "legmesh.smd"\n'
+        for k,rule in enumerate(('leg footstep range 5 10 30 40 contact 12 height 9 floor .5','loop ikrule leg footstep range 50 55 62 70',
+                                 'leg attachment "grip" fakeorigin 1 2 3','leg attachment "grip" bone target range 3 4 20 21','leg unlatch',
+                                 'leg release range 5 10 20 30','leg touch target range 2 3 30 31 target 5')):
+            qc+='$sequence s%d "leg.smd" noautoik %s\n'%(k,rule if rule.startswith('loop') else 'ikrule '+rule)
+        out,_=self.run_compiler(qc,target='s3',name='rules',extra=['--external-assets'])
+        self.assertIn('unlatch',self.reimport(out,'rules'))
+
+    def test_blend_of_files_names_each_clip(self):
+        write_smd(self.work/'b.smd',self.bones,[[((0,0,0),(0,0,0),(1,1,1)),((0,0,5),(0,0,0),(1,1,1))]])
+        qc=self.qc+'$poseparameter aim 0 1\n$sequence mix { "mesh.smd" "b.smd" blend aim 0 1 }\n'
+        for target in ('s0','s3'):
+            out,_=self.run_compiler(qc,target=target,name='mix'+target); m=Model(out,target)
+            clips=m.sequences[1]['animations']
+            self.assertEqual([m.string(d+m.get('i',d+4)) for d in clips],['@mix','@mix_1'])
+            self.assertAlmostEqual(m.animation(clips[1])[0][1][0][2]-m.animation(clips[0])[0][1][0][2],3,places=3)
+
+    def test_interpolated_and_aim_bones_roundtrip(self):
+        bones=[dict(name=n,parent=-1 if i==0 else 0) for i,n in enumerate(('root','driver','follower','axisbone','aimer','pointer'))]
+        pose=[((10*i,0,20 if i else 0),(0,0,.1*i),(1,1,1)) for i in range(len(bones))]
+        write_smd(self.work/'proc.smd',bones,[pose],[('test/material',[(p,(0,0,1),(0,0),[(i,1.)]) for p in ((10*i,0,20),(10*i+2,0,20),(10*i,3,20))]) for i in range(6)])
+        (self.work/'h.vrd').write_text('<helper> follower root root driver\n<display> 1 1 1 0\n<basepos> 0 0 0\n'
+            '<trigger> 90 0 0 0 0 0 0 10 0 20\n<trigger> 90 0 0 90 0 30 0 10 0 40\n'
+            '<aimconstraint> aimer root tip\n<aimvector> 0 1 0\n<upvector> 0 0 1\n<basepos> 1 2 3\n'
+            '<aimconstraint> pointer root driver\n<aimvector> 1 0 0\n<upvector> 0 0 1\n<basepos> 0 0 0\n')
+        (self.work/'a.txt').write_text('version 1\nproceduralbones\nbone "axisbone" "root" "driver" "root" 2\nbasepos 0 0 0\n'+
+            ''.join('axis %d %d 0 20 %d 0 0\n'%(k,k,10*k) for k in range(6))+'end\n')
+        qc=('$modelname "test/proc.rmdl"\n$origin 0 0 0 -90\n$body body "proc.smd"\n$sequence idle "proc.smd"\n$attachment tip driver 0 0 5\n'
+            '$proceduralbones "h.vrd"\n$proceduralbones "a.txt"\n')
+        for target in PROFILES:
+            out,_=self.run_compiler(qc,target=target,name='proc'+target); m=Model(out,target)
+            found={m.bones[p['bone']]['name']:p for p in m.interpolated_bones()}
+            self.assertEqual({k:v['type'] for k,v in found.items()},dict(follower=2,axisbone=1,aimer=4,pointer=3))
+            self.assertEqual((found['axisbone']['axis'],len(found['follower']['triggers'])),(1,2))
+            self.assertTrue(all(m.bones[p['bone']]['flags']&4 for p in found.values()))
+            self.assertEqual(m.get('i',0x198),0)  # the header's tables hold jiggle bones only
+            source=decompile(out,self.work/('proc-src'+target),target)
+            again,_=self.run_compiler(source.read_text(),target=target,name='proc2'+target,extra=['-path',str(source.parent)])
+            self.assertEqual(validate(again,target,out,animation_metadata=True)['differences'],[])
+        # with a rig the records stay in the model
+        out,_=self.run_compiler(qc,target='s3',name='procrig',extra=['--external-assets'])
+        self.assertEqual(len(Model(out,'s3').interpolated_bones()),4)
+        self.assertEqual(Model(out.with_suffix('.rrig'),'s3').interpolated_bones(),[])
 
     def test_native_layers_fail_instead_of_emitting_source_layout(self):
         self.run_compiler(self.qc+'\n$sequence layered { "mesh.smd" addlayer idle }\n',ok=False)

@@ -36,8 +36,8 @@ def import_animations(rig_path, sequence_paths, output, target, *, namespace='im
         if rig.meshes or rig.materials or rig.sequences:
             raise ValueError('expected a skeleton-only standalone rig')
         if any(b['proctype'] for b in rig.bones): raise ValueError('rig procedural bones are unsupported')
-        if any(rig.get('i',off) for off in (0x148,0x158,0x1A4,0x1E8)):
-            raise ValueError('rig IK locks, dependencies, weight fixups or followers are unsupported')
+        if any(rig.get('i',off) for off in (0x158,0x1A4,0x1E8)):
+            raise ValueError('rig dependencies, weight fixups or followers are unsupported')
     # An .rmdl's own .rson lists the sequence assets that play on the model's
     # skeleton directly (no separate rig); only its bones, pose parameters, nodes
     # and IK chains are exported here. Its procedural bones, meshes and inline

@@ -19,7 +19,8 @@ Independent reader (mdl54.py) SHA-256 prefix: `23e3d2ba` (v1.0.1: `cb9eca45`; on
 
 ## Automated checks
 
-- All 95 native compiler/packaging/runtime-harness regressions pass on ordinary Python 3.10 and locked uv/Python 3.14.7.
+- Unreleased build, 1 January 2027: all 109 regressions pass on Python 3.10.7.
+- v1.1.0: all 95 native compiler/packaging/runtime-harness regressions pass on ordinary Python 3.10 and locked uv/Python 3.14.7.
 - Both CTest groups pass: convex-hull math and native compiler regressions. The
   inherited hull tests are not Apex physics emission evidence.
 - Complex-skinning tests exercise mixed 1/2/3/4/8/16-influence vertices across all
@@ -1049,15 +1050,84 @@ S3 581 / 0. Render + PHY: 228 / 1, 271 / 1, 272 / 1, 354 / 0. The error is the s
 each time, `tablet_mini`. All 4,248 retail S3 sequences with a rig or model import and
 rebuild identical; 100 rigs pass.
 
+## IK locks, procedural bones and named layers (unreleased, 1 January 2027)
+
+No retail S0-S3 file has an IK lock, a non-jiggle procedural bone or sequence keyvalues, so
+there is no retail sample to compare with. The record layouts were read from the S3 client
+and the result measured in R5R with `tools/build_r5r_procedural_test.py` (attachment
+origins, inches; angles, degrees):
+
+| Model | Against | Result |
+|---|---|---|
+| `addlayer` delta, no lock | base clip | ankle moves 7.07 (control) |
+| same layer with `iklock leg 1 0` | base clip | 0.0000 |
+| `autoplay` delta, no lock | base clip | ankle moves 7.07 (control) |
+| same with `$ikautoplaylock leg 1 0` | base clip | 0.0000 |
+| `ikrule leg unlatch` | same clip, no rule | 0.0000 |
+| axis, quaternion, aim at bone, aim at attachment | hand-animated result | 0.0020, 0.0046 deg |
+| same model without the procedural bones | hand-animated result | 35.7, 45 deg (control) |
+
+Two first-run failures were mistakes in the test: a lock on the base sequence holds the
+bind pose (the client reads the locked place before it blends the sequence), and the
+client skips autoplay sequences on a paused prop.
+
+A sequence that blends several SMD files now names each clip; before, the clips shared one
+name, and `--external-assets` packed a single clip for all of them.
+
+The retail regression with this build (`build/r5studiomdl.exe` SHA-256 `4c2b29f7...`) matches
+v1.1.0. The error is always `tablet_mini`, as before.
+
+| Run | S0 | S1 | S2 | S3 |
+|---|---|---|---|---|
+| full round trip, pass / error | 359 / 1 | 419 / 1 | 427 / 1 | 581 / 0 |
+| render + physics, pass / error | 228 / 1 | 271 / 1 | 272 / 1 | 354 / 0 |
+
+The import check also matches v1.1.0: all 4,248 retail S3 sequences and all 100 rigs rebuild
+identical to retail. It ran in two parts (117 skeletons, then the last two) because the first
+run reached a time limit.
+
+## R5Flowstate, Season 30 client (unreleased, 1 January 2027)
+
+`tools/pack30.py` was checked against the assets that R5Flowstate ships in both forms, then
+in the game.
+
+Against shipped assets:
+
+- All 773 rigs convert to the shipped data, apart from the name of an unset surface property.
+- Converted sequences differ from the shipped ones only where the project's own Season 3
+  copies had already lost or re-quantised data (IK rules, ramps, events, movement).
+- About 185 of some 235 models with comparable vertex groups are identical or hold the same content in
+  another order. The others were rebuilt by Respawn between the seasons. The bird's
+  vertices match on 10,980 of 10,989, with weights within 7/32767.
+
+In game, 44 of the 45 R5R test models were packed in one mod (the other uses an autoplay IK
+lock, which Season 30 has no place for). All spawned, and the client ran to the end:
+
+| Check | Result |
+|---|---|
+| additive layer against the baked result | 0.0049 in |
+| sequence IK lock / `unlatch` rule | 0.00001 / 0.00003 in (without the lock: 7.07) |
+| footstep, attachment and wrapped IK rules against the R5R test's references | below 0.0001 in, 0.0001 deg |
+| IK controls that must move the foot (`touch`, shifted slope) | 17.2 in, 6.0 in |
+| axis, quaternion and aim bones | 0.0020 in, 0.0046 deg (without: 35.7 in) |
+| jiggle charm | swings 0.17 in and settles; without jiggle 0.00003 |
+| ordinary and high-detail traces on five boxes | 20 of 20 as expected, within 0.005 of the trace length |
+| rebuilt Crypto drone | drawn and textured like the stock one beside it |
+
+A model with only a physics-hull entry is also hit by high-detail traces. The stock
+`loot_sphere` does the same.
+
+Not tested in game: weapon viewmodels, ragdolls, and the motion of physics
+props in the Season 30 client. Most test models borrowed a stock material in a
+dim spot, so their shading was not judged.
+
 ## Remaining limitations
 
-- Measuring client-side ragdoll motion in game (not reachable from R5R scripts),
-  non-jiggle procedural bones (none in S0-S3), and importing rigs with procedural
-  bones, IK locks or weight fixups. Local-index layers (addlayer/blendlayer) are
-  refused, and IK rules other than releases and touches are compiled but not exported:
-  retail has no examples. `attachment` rules with a real target and `unlatch` rules are
-  not tested in game. Export rejects sequence keyvalues, procedural weight fixups and unknown
-  event types.
+- Measuring client-side ragdoll motion in game (not reachable from R5R scripts), and
+  importing rigs with weight fixups (none in retail). `attachment` rules with a real target
+  are not tested in game: the client finds one only on a character's weapon or viewmodel.
+  Procedural type 6 (twist) exists in the client but has no QC command here. Export rejects
+  weight fixups and unknown event types.
 - S3 RPak loading, rig playback and rendering have live evidence. Other profiles
   require a matching-season packager. Arbitrary external dependencies and general
   shader compatibility remain unverified.
